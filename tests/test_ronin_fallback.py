@@ -16,7 +16,10 @@ they really do: the acta URL says "tercera-catalana", the community site says
 "3ª Catalana.".
 """
 
+from datetime import UTC, datetime, timedelta
+
 from core import competitions
+from pipeline.data_sources import fallback
 from pipeline.data_sources.base import FootballDataSource
 from pipeline.data_sources.fallback import FallbackSource
 from pipeline.match_monitor import Match
@@ -80,6 +83,46 @@ def test_acta_source_keeps_a_day_it_has_only_scheduled():
     publish the poorer video first and block the richer one for good."""
     feed = _pair([_m("acta-9", status="NS")], [_m("match-1")])
     assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["acta-9"]
+
+
+KICKOFF = datetime(2026, 9, 20, 11, 30, tzinfo=UTC)
+
+
+def _played(fixture_id: str) -> Match:
+    m = _m(fixture_id)
+    m.kickoff = "2026-09-20T13:30:00+02:00"
+    return m
+
+
+def test_a_day_the_acta_source_still_shows_unplayed_goes_to_the_backup(monkeypatch):
+    """Rōnin FC 10-0 San Lorenzo: played on 13 December, still listed as not
+    played by roninfc.fans the next evening. The scheduler only looks at
+    yesterday and today, so waiting any longer loses the match for good — as
+    PD Pajaril 0-4 Rōnin FC was lost on 28 November."""
+    monkeypatch.setattr(fallback, "_now", lambda: KICKOFF + timedelta(hours=17))
+    feed = _pair([_m("acta-9", status="NS")], [_played("match-1")])
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["ronindigital-match-1"]
+
+
+def test_within_the_grace_the_acta_source_keeps_the_day(monkeypatch):
+    monkeypatch.setattr(fallback, "_now", lambda: KICKOFF + timedelta(hours=3))
+    feed = _pair([_m("acta-9", status="NS")], [_played("match-1")])
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["acta-9"]
+
+
+def test_a_result_the_acta_source_has_is_never_overridden(monkeypatch):
+    monkeypatch.setattr(fallback, "_now", lambda: KICKOFF + timedelta(days=1))
+    feed = _pair([_m("acta-9")], [_played("match-1")])
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["acta-9"]
+
+
+def test_a_day_handed_over_late_is_not_filmed_again_when_the_acta_arrives(monkeypatch):
+    monkeypatch.setattr(fallback, "_now", lambda: KICKOFF + timedelta(hours=17))
+    primary = _Fake("fcf", [_m("acta-9", status="NS")])
+    feed = FallbackSource(primary, _Fake("ronindigital", [_played("match-1")]))
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["ronindigital-match-1"]
+    primary.matches = [_m("acta-9")]
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["ronindigital-match-1"]
 
 
 # ── the duplicate that would otherwise be published ──────────────────────

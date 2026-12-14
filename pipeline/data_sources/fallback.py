@@ -11,14 +11,25 @@ WHY IT EXISTS. Rōnin FC has two public sources and neither is sufficient alone:
                                minutes, cards, referee. Far richer. But on
                                4 Sep 2026 it carried nothing at all of the
                                2026/27 season, not even the calendar.
-    roninfc.digital            the scoreline, crests and kickoff, nothing more.
-                               But it had the full Tercera Catalana fixture list
-                               while the other was still showing May.
+    roninfc.digital            the score, crests, kickoff and (since its
+                               December rebuild) the scorers, but no names on
+                               the cards. It had the full Tercera Catalana
+                               fixture list while the other was still showing
+                               May, and it posts a result the day it is played.
 
-So the acta is the PRIMARY and stays the one that gets narrated whenever it
-exists; the second source is only there to guarantee a match is noticed at all.
-A video naming the scorers is much better than one that only states the result —
-and both are better than silence, which is what the channel had.
+So the acta is the PRIMARY and stays the one that gets narrated whenever it has
+the result; the second source is there to guarantee a match is noticed at all.
+A video naming every booking is better than one that does not — and both are
+better than silence, which is what the channel had.
+
+A DAY THE PRIMARY SITS ON. roninfc.fans lists a fixture weeks ahead and then
+takes its time over the result: on 14 Dec it still showed Rōnin FC - San Lorenzo,
+played the day before and won 10-0, as not yet played. Waiting for it is right
+for a few hours and fatal after a day, because the scheduler only ever looks at
+yesterday and today — PD Pajaril 0-4 Rōnin FC on 28 Nov waited its way out of
+that window and was never filmed. So once _PRIMARY_GRACE has passed since
+kickoff, a finished match from the backup takes a day the primary still has no
+result for.
 
 ONE MATCH PER DAY is the assumption this whole module rests on, and it is only
 sound because both legs follow a SINGLE CLUB: a football club plays at most one
@@ -28,9 +39,33 @@ Recreativa San Feliu Llobregat" against "Pª Rec San Feliu Llobregat"). Do not
 reuse this for a whole-league feed.
 """
 
+from datetime import UTC, datetime, timedelta
+
 from pipeline.match_monitor import Match
 
 from .base import FootballDataSource
+
+# How long after kickoff the primary keeps a day it lists but has no result for.
+# Long enough for the acta's usual delay (fcf.py itself waits up to twelve hours
+# for one), short enough that even a late-evening kickoff is handed over while
+# the scheduler's yesterday-and-today window can still see it.
+_PRIMARY_GRACE = timedelta(hours=16)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _overdue(match: Match) -> bool:
+    """Whether `match` kicked off more than _PRIMARY_GRACE ago. A match with no
+    readable kickoff is never overdue: the primary keeps its day."""
+    try:
+        kickoff = datetime.fromisoformat(match.kickoff)
+    except (TypeError, ValueError):
+        return False
+    if kickoff.tzinfo is None:
+        return False
+    return _now() - kickoff > _PRIMARY_GRACE
 
 
 class FallbackSource(FootballDataSource):
@@ -74,17 +109,21 @@ class FallbackSource(FootballDataSource):
 
         "Cannot cover" is deliberately generous to the primary: a day it lists at
         all is its own, even if the fixture has not finished yet, because its
-        acta is worth waiting a few hours for. The one exception is a day the
+        acta is worth waiting a few hours for. The exceptions are a day the
         backup has ALREADY served, in this process or before a restart — see
-        `_served_by_backup` and `_filmed`.
+        `_served_by_backup` and `_filmed` — and a day the primary still has no
+        result for when the backup's match finished and kicked off more than
+        _PRIMARY_GRACE ago.
         """
         known = {m.date for m in primary if m.date}
+        decided = {m.date for m in primary if m.date and m.is_finished}
         out = list(primary)
         for m in backup:
             if not m.date:
                 continue
             if m.date in known and m.date not in self._served_by_backup:
-                if not self._filmed(f"{self._tag}{m.fixture_id}"):
+                late = m.is_finished and m.date not in decided and _overdue(m)
+                if not late and not self._filmed(f"{self._tag}{m.fixture_id}"):
                     continue
                 self._served_by_backup.add(m.date)
             if m.is_finished:
