@@ -7,7 +7,9 @@ TTS_PROVIDER:
                 one pass.
     elevenlabs  ElevenLabs — higher quality, needs ELEVEN_LABS* keys in .env;
                 uses the with-timestamps endpoint to recover word subtitle cues.
-    gtts        gTTS fallback (no subtitles).
+    gtts        gTTS (Google Translate) — FREE, no key; flatter voice, sentence-
+                level subtitles. Also the automatic fallback behind every other
+                provider (see synthesize).
     piper       Piper local/offline (no subtitles here).
 
 Returns (audio_path, subtitles) where subtitles is a list of
@@ -162,10 +164,70 @@ def _edge(text: str, voice: str, rate: str, audio_path: Path,
     return cues
 
 
-def _gtts(text: str, language: str, audio_path: Path) -> list[dict]:
+# gTTS speaks one accent per Google domain, and the Edge voice id already names
+# the region the channel speaks ("es-ES-AlvaroNeural" -> google.es), so the
+# fallback keeps the accent instead of switching a Spain channel to Mexican.
+_GTTS_TLD = {"ES": "es", "MX": "com.mx", "US": "us", "GB": "co.uk"}
+
+
+def _rate_to_tempo(rate: str) -> float:
+    """'+16%' -> 1.16, clamped to what ffmpeg's atempo takes in one pass."""
+    try:
+        n = int(rate.replace("%", "").replace("+", "") or 0)
+    except ValueError:
+        n = 0
+    return min(max(1 + n / 100, 0.5), 2.0)
+
+
+def _gtts(text: str, language: str, audio_path: Path, voice: str = "",
+          rate: str = "+0%") -> list[dict]:
+    """Google Translate TTS — the free voice that stands in when Edge refuses.
+
+    gTTS hands back audio and no timing at all, which would ship the video
+    without its subtitles. So each sentence is synthesised on its own and
+    measured: its cue is exactly where its audio sits in the joined track — the
+    same SentenceBoundary shape Edge emits — and word_cues() takes it from
+    there. It also reads at a flat ~150 words a minute, well under the profile's
+    narrator, so the profile's rate is applied with atempo to keep the pace (and
+    the reel's length) close to what Edge would have produced.
+    """
+    import subprocess
+    import tempfile
+
     from gtts import gTTS
-    gTTS(text=text, lang=language).save(str(audio_path))
-    return []
+    from imageio_ffmpeg import get_ffmpeg_exe
+    from moviepy import AudioFileClip
+
+    region = re.match(r"[a-z]{2}-([A-Z]{2})-", voice or "")
+    tld = _GTTS_TLD.get(region.group(1), "com") if region else "com"
+    tempo = _rate_to_tempo(rate)
+    # A piece with no letters or digits ("…") makes gTTS raise, so drop it.
+    sentences = [s for s in re.split(r"(?<=[.!?…])\s+", text.strip())
+                 if re.search(r"\w", s)]
+
+    cues: list[dict] = []
+    t = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        parts = []
+        for i, sentence in enumerate(sentences):
+            part = Path(tmp) / f"{i:03d}.mp3"
+            gTTS(text=sentence, lang=language, tld=tld).save(str(part))
+            clip = AudioFileClip(str(part))
+            try:
+                secs = float(clip.duration) / tempo
+            finally:
+                clip.close()
+            cues.append({"start": t, "end": t + secs, "text": sentence,
+                         "granularity": "SentenceBoundary"})
+            t += secs
+            parts.append(part)
+        listing = Path(tmp) / "parts.txt"
+        listing.write_text("".join(f"file '{p}'\n" for p in parts))
+        subprocess.run([get_ffmpeg_exe(), "-y", "-loglevel", "error",
+                        "-f", "concat", "-safe", "0", "-i", str(listing),
+                        "-filter:a", f"atempo={tempo}", str(audio_path)],
+                       check=True)
+    return cues
 
 
 def _eleven_keys() -> list[str]:
@@ -244,6 +306,58 @@ def _elevenlabs(text: str, voice_id: str, audio_path: Path,
     return cues
 
 
+def _speak(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
+           audio_path: Path) -> list[dict]:
+    """Synthesise `text` to `audio_path` on one engine and return its cues."""
+    # Spanish spellings for the English words the narration carries, so the
+    # voice says "lig" and "laik" rather than reading them as Spanish. NOT for
+    # ElevenLabs: its multilingual model code-switches on its own, so handing it
+    # a phonetic spelling would break a word it already pronounces correctly.
+    if engine != "elevenlabs":
+        spoken = _respell_for_speech(text, cfg.LANGUAGE)
+    else:
+        spoken = text
+
+    if engine == "elevenlabs":
+        # ElevenLabs has no SSML prosody, so the goal-shout boost doesn't
+        # apply; the emotion comes from the voice itself.
+        model = getattr(cfg, "TTS_MODEL", "eleven_multilingual_v2")
+        return _elevenlabs(spoken, cfg.TTS_VOICE, audio_path, model=model)
+    if engine == "gtts":
+        return _gtts(spoken, cfg.LANGUAGE, audio_path, voice=cfg.TTS_VOICE,
+                     rate=rate)
+    # edge, or piper/unknown -> edge as the safe default
+    return _edge(spoken, cfg.TTS_VOICE, rate, audio_path, pitch=pitch)
+
+
+def _alert_fallback(cfg: BrandProfile, failed: str, fallback: str) -> None:
+    """Tell a human, at most once a day, that videos are going out in the
+    fallback voice.
+
+    The fallback keeps the channel publishing, which is exactly what hid the
+    Edge outage: from 10 October every reel went out in gTTS's voice instead of
+    Álvaro's, the log said so once per video in a file nobody reads, and it took
+    the channel's owner hearing the wrong voice weeks later to find it.
+    """
+    import json
+    import subprocess
+    import time
+
+    message = (f"La voz configurada ({failed}) está fallando: los vídeos salen "
+               f"con la voz de reserva ({fallback}).")
+    try:
+        stamp = cfg.OUTPUT_DIR / ".voice_fallback_notified"
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < 24 * 3600:
+            return
+        subprocess.run(
+            ["osascript", "-e", f"display notification {json.dumps(message)} "
+                                f"with title {json.dumps('F88tball — voz de reserva')}"],
+            check=False, capture_output=True, timeout=10)
+        stamp.touch()
+    except Exception:  # noqa: BLE001 — an alert must never cost a video
+        pass
+
+
 def synthesize(cfg: BrandProfile, text: str, name: str = "narration") -> tuple[Path, list[dict]]:
     """Synthesize narration audio + subtitle cues for a profile.
 
@@ -264,27 +378,27 @@ def synthesize(cfg: BrandProfile, text: str, name: str = "narration") -> tuple[P
         rate = _bump(rate, 6)
         pitch = _bump_hz(pitch, 6)
 
-    provider = cfg.TTS_PROVIDER
-    # Spanish spellings for the English words the narration carries, so the
-    # voice says "lig" and "laik" rather than reading them as Spanish. NOT for
-    # ElevenLabs: its multilingual model code-switches on its own, so handing it
-    # a phonetic spelling would break a word it already pronounces correctly.
-    if provider != "elevenlabs":
-        spoken = _respell_for_speech(text, cfg.LANGUAGE)
-    else:
-        spoken = text
-
-    if provider == "edge":
-        cues = _edge(spoken, cfg.TTS_VOICE, rate, audio_path, pitch=pitch)
-    elif provider == "elevenlabs":
-        # ElevenLabs has no SSML prosody, so the goal-shout boost above doesn't
-        # apply; the emotion comes from the voice itself.
-        model = getattr(cfg, "TTS_MODEL", "eleven_multilingual_v2")
-        cues = _elevenlabs(spoken, cfg.TTS_VOICE, audio_path, model=model)
-    elif provider == "gtts":
-        cues = _gtts(spoken, cfg.LANGUAGE, audio_path)
-    else:  # piper or unknown -> try edge as the safe default
-        cues = _edge(spoken, cfg.TTS_VOICE, rate, audio_path, pitch=pitch)
+    # The configured engine ALWAYS goes first and gTTS stands behind it. Edge is
+    # free but it is somebody else's service: on 10 October 2026 Microsoft
+    # started answering every synthesis with a bare 403, and with no second
+    # voice each match that finished got no video at all. The cause was a new
+    # Sec-MS-GEC token version ("1-…" became "2-…") that edge-tts only caught up
+    # with in 7.3.1 on 13 October, hence the floor in pyproject. Asking the
+    # configured engine first on EVERY call means the channel returns to its own
+    # voice the moment Edge answers again, without anybody touching a setting.
+    chain = [cfg.TTS_PROVIDER]
+    if cfg.TTS_PROVIDER != "gtts":
+        chain.append("gtts")
+    for i, engine in enumerate(chain):
+        try:
+            cues = _speak(cfg, engine, text, rate, pitch, audio_path)
+            break
+        except Exception as e:  # noqa: BLE001
+            if i == len(chain) - 1:
+                raise
+            print(f"[Voice] {engine} failed ({str(e)[:160]}) — "
+                  f"falling back to {chain[i + 1]}")
+            _alert_fallback(cfg, engine, chain[i + 1])
 
     # The cues came back spelled the way the ENGINE was fed; the viewer must
     # read the real words.

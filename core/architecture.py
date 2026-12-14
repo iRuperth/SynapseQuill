@@ -88,11 +88,13 @@ SERVICES = [
                    "funcionan en el plan gratis; las de la biblioteca (Theo) necesitan "
                    "plan de pago. Tiene cuota mensual limitada (~10 min/mes gratis). La "
                    "app rota entre varias claves cuando una se queda sin crédito."},
-        {"name": "gTTS", "easy": "Voz de respaldo simple.",
+        {"name": "gTTS", "easy": "Voz de respaldo automática si falla la principal.",
          "model": "Google Translate TTS", "env": "— (sin clave)",
          "file": "pipeline/voice_generator.py", "free": "yes",
-         "detail": "La voz del traductor de Google. Suena más plana y no genera "
-                   "subtítulos, pero sirve como último recurso si todo lo demás falla."},
+         "detail": "La voz del traductor de Google. Suena más plana, pero entra sola "
+                   "cuando la voz configurada falla: la principal (Edge) se intenta "
+                   "siempre primero y gTTS solo la sustituye en ese vídeo. Mantiene "
+                   "el acento y la velocidad del perfil y genera subtítulos por frase."},
     ]},
     {"group": "Datos de fútbol", "items": [
         {"name": "ESPN (API pública)", "easy": "Resultados, goleadores, minutos y cómo fue cada gol.",

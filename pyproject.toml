@@ -28,7 +28,7 @@ dependencies = [
     "langchain-cerebras>=0.5.0",
     "langchain-ollama>=0.2.0",
     # --- Voice / Video ---
-    "edge-tts>=7.0.0",
+    "edge-tts>=7.3.1",
     "gtts>=2.5.0",
     "moviepy>=1.0.3",
     "pillow>=10.4.0",
