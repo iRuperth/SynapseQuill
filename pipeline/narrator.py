@@ -116,19 +116,16 @@ def _was_comeback(match: Match) -> bool:
     winner = match.winner
     if not winner or not match.goals:
         return False
-    hg = ag = 0
-    for g in sorted(match.goals, key=lambda x: _goal_min(x.minute)):
-        # The event's team is the SCORER's team; an own goal credits the
-        # OPPOSING side, so flip it in that case.
-        own = "Own" in (g.kind or "")
-        if own:
-            scoring_side = match.away if g.team == match.home else match.home
-        else:
-            scoring_side = g.team
-        if scoring_side == match.home:
-            hg += 1
-        elif scoring_side == match.away:
-            ag += 1
+    # Who each goal counts for comes from scoreline: an own goal is filed under
+    # the side CREDITED with it (ESPN and the federation actas alike), and
+    # flipping it here used to hand it to the wrong team. Goals that do not add
+    # up to the result give None — no comeback is claimed on a guess.
+    from .scoreline import running_scores
+    ordered = sorted(match.goals, key=lambda x: _goal_min(x.minute))
+    scores = running_scores(match, [("goal", g) for g in ordered])
+    if scores is None:
+        return False
+    for _, (hg, ag) in scores:
         # Was the eventual winner trailing right now?
         if winner == match.home and hg < ag:
             return True
