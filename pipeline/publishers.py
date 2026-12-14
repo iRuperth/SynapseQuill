@@ -109,12 +109,23 @@ def _timed_http(creds):
 
     Without this, httplib2 sockets never time out, so a stalled YouTube
     connection hangs the caller indefinitely. google-auth's AuthorizedHttp
-    wraps the timed Http so credentials still apply."""
+    wraps the timed Http so credentials still apply.
+
+    It must also stop treating 308 as a redirect, which is the one thing
+    googleapiclient's own build_http() does that a hand-built Http does not.
+    YouTube answers every chunk of a resumable upload but the last with 308
+    "Resume Incomplete", and httplib2 counts 308 among its redirects — so the
+    first chunk of anything over MediaFileUpload's 100 MB chunk died with
+    "Redirected but the response is missing a Location: header". A match reel
+    fits in one chunk and never saw it; a round recap does not, and seven of
+    them failed that way from mid-October, each retried every minute, each
+    attempt re-sending 100 MB and spending upload quota the matches needed."""
     import google_auth_httplib2
     import httplib2
 
-    return google_auth_httplib2.AuthorizedHttp(
-        creds, http=httplib2.Http(timeout=_UPLOAD_SOCKET_TIMEOUT))
+    http = httplib2.Http(timeout=_UPLOAD_SOCKET_TIMEOUT)
+    http.redirect_codes = http.redirect_codes - {308}
+    return google_auth_httplib2.AuthorizedHttp(creds, http=http)
 
 
 def _resumable_upload(request):
