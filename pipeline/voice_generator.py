@@ -100,6 +100,36 @@ def _respell_for_speech(text: str, language: str) -> str:
         lambda m: _match_case(m.group(0), _ES_RESPELL[m.group(0).lower()]), text)
 
 
+def _punctuate(cues: list[dict], text: str) -> list[dict]:
+    """Give each word cue its token from the narration, punctuation included.
+
+    Word boundaries carry the bare word ("GOL", "pareció"), but the subtitles
+    break lines at sentence ends and the scene timeline finds the closing
+    question by its "?" — so each cue takes the matching token of the text,
+    read in order, exact matches first and a prefix match as the fallback.
+    """
+    tokens = text.split()
+
+    def key(s: str) -> str:
+        return re.sub(r"[^\w]", "", s.lower())
+
+    j = 0
+    for cue in cues:
+        want = key(cue.get("text", ""))
+        if not want:
+            continue
+        window = range(j, min(j + 4, len(tokens)))
+        hit = next((k for k in window if key(tokens[k]) == want), None)
+        if hit is None:
+            hit = next((k for k in window if key(tokens[k])
+                        and (key(tokens[k]).startswith(want) or want.startswith(key(tokens[k])))),
+                       None)
+        if hit is not None:
+            cue["text"] = tokens[hit]
+            j = hit + 1
+    return cues
+
+
 def _restore_spelling(cues: list[dict]) -> list[dict]:
     """Put the real words back into the subtitle cues.
 
@@ -145,8 +175,11 @@ def _edge(text: str, voice: str, rate: str, audio_path: Path,
     cues: list[dict] = []
 
     async def run():
+        # Word boundaries, not sentence ones: the reel's scenes and captions
+        # follow the voice word by word, and spreading a sentence's duration
+        # over its words by their length put a goal's shout up to seconds off.
         communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch,
-                                           volume=volume)
+                                           volume=volume, boundary="WordBoundary")
         with open(audio_path, "wb") as f:
             async for chunk in communicate.stream():
                 # Newer edge-tts emits SentenceBoundary; older ones WordBoundary.
@@ -403,6 +436,8 @@ def synthesize(cfg: BrandProfile, text: str, name: str = "narration") -> tuple[P
     # The cues came back spelled the way the ENGINE was fed; the viewer must
     # read the real words.
     cues = _restore_spelling(cues)
+    if cues and cues[0].get("granularity") == "WordBoundary":
+        cues = _punctuate(cues, text)
 
     # Sentence-level cues are already readable lines; only word-level cues
     # need grouping into ~8-word subtitle lines.
@@ -418,12 +453,15 @@ def synthesize(cfg: BrandProfile, text: str, name: str = "narration") -> tuple[P
 def word_cues(subtitles: list[dict]) -> list[dict]:
     """Split sentence cues into per-word cues for karaoke-style captions.
 
-    Edge-TTS no longer emits WordBoundary, so we distribute each sentence's
-    duration across its words proportionally to word length (a good visual
-    approximation for one-word-at-a-time, jumping subtitles).
+    Cues that carry their words' real timings ("words", from word boundaries)
+    hand those on as they are; a sentence-level cue (gTTS) has its duration
+    spread across its words in proportion to their length.
     """
     words = []
     for cue in subtitles:
+        if cue.get("words"):
+            words.extend(dict(w) for w in cue["words"])
+            continue
         toks = cue["text"].split()
         if not toks:
             continue
@@ -439,15 +477,21 @@ def word_cues(subtitles: list[dict]) -> list[dict]:
 
 
 def _group_cues(word_cues: list[dict], words_per_line: int = 8) -> list[dict]:
-    lines = []
-    for i in range(0, len(word_cues), words_per_line):
-        chunk = word_cues[i:i + words_per_line]
-        lines.append({
-            "start": chunk[0]["start"],
-            "end": chunk[-1]["end"],
-            "text": " ".join(c["text"] for c in chunk),
-        })
-    return lines
+    """Word cues into subtitle lines — at most `words_per_line` words, never
+    across a sentence end — each keeping its words' own timings ("words"),
+    which word_cues() then hands on instead of re-estimating them."""
+    lines, chunk = [], []
+    for cue in word_cues:
+        chunk.append(cue)
+        if len(chunk) == words_per_line or cue["text"].rstrip("»”\"')").endswith((".", "!", "?")):
+            lines.append(chunk)
+            chunk = []
+    if chunk:
+        lines.append(chunk)
+    return [{"start": c[0]["start"], "end": c[-1]["end"],
+             "text": " ".join(w["text"] for w in c),
+             "words": [{"start": w["start"], "end": w["end"], "text": w["text"]} for w in c]}
+            for c in lines]
 
 
 def write_srt(subtitles: list[dict], dest: Path) -> Path:
