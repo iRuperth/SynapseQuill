@@ -117,3 +117,26 @@ def test_a_draw_is_reported_readably():
     m = _match("Athletic Club", "Elche", 1, 1)
     assert _score_issues(m, "Final: Athletic Club 1, Elche 1. Antes iban 2-0.") == [
         "the last score stated (2-0) is not the final 1-1"]
+
+
+def test_a_double_figure_final_is_read_as_the_final():
+    """Rōnin FC 10-0 San Lorenzo ended on "diez a cero" and was held for "the
+    last score stated (9-0)": any pair with a number over nine was thrown out
+    as a minute range, the real final with it."""
+    m = _match(home="Rōnin FC", away="San Lorenzo", hg=10, ag=0)
+    text = ("En el setenta y uno añadió el nueve a cero, y en el setenta y cuatro "
+            "N. Louah puso el diez a cero definitivo. El marcador final de diez a "
+            "cero lo dice todo.")
+    assert _score_issues(m, text) == []
+
+
+def test_a_minute_range_after_the_final_is_still_ignored():
+    m = _match(hg=2, ag=1)
+    text = "Final: Racing Santander 2-1 Alavés, sentenciado en los minutos 90-95."
+    assert _score_issues(m, text) == []
+
+
+def test_a_double_figure_score_that_is_not_the_final_is_still_caught():
+    m = _match(home="Rōnin FC", away="San Lorenzo", hg=9, ag=0)
+    text = "Rōnin FC nueve a cero San Lorenzo... y al final, diez a cero."
+    assert _score_issues(m, text) == ["the last score stated (10-0) is not the final 9-0"]

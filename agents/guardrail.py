@@ -1082,8 +1082,14 @@ def facts_check(match: Match, text: str, language: str = "es", *,
             allowed = {target}
             if match.home_pens is not None and match.away_pens is not None:
                 allowed.add(tuple(sorted((match.home_pens, match.away_pens))))
+            # A range has BOTH numbers past nine; a scoreline can have one. The
+            # filter used to drop any pair with a number over nine, so a real
+            # 10-0 never counted as a score at all and the 9-0 before it was
+            # read as the final: Rōnin FC 10-0 San Lorenzo was held — and, with
+            # no held videos kept, deleted — for a narration that ended on
+            # "diez a cero" and that the LLM judge had found fully grounded.
             scorelike = [(pair, written) for _, pair, written in pairs
-                         if all(x <= 9 for x in pair)]
+                         if pair in allowed or min(pair) <= 9]
             if scorelike and scorelike[-1][0] not in allowed:
                 issues.append(f"the last score stated ({scorelike[-1][1]}) "
                               f"is not the final {final_str}")
