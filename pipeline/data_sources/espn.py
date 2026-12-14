@@ -13,6 +13,7 @@ Returns the shared Match/Goal/Card dataclasses so the pipeline stays
 provider-agnostic. Undocumented API: cache responses and keep it best-effort.
 """
 
+import math
 import os
 import re
 from datetime import date, timedelta
@@ -61,6 +62,12 @@ def _minute(clock: dict | None, default: str) -> str:
     """
     value = str((clock or {}).get("displayValue", default) or default)
     return value.replace("'", "").strip() or default
+
+
+def _colors(competitor: dict) -> tuple[str, ...]:
+    """A competitor's team colours, primary first ('C8142F', '000000')."""
+    team = competitor.get("team") or {}
+    return tuple(c for c in (team.get("color"), team.get("alternateColor")) if c)
 
 
 def _round_slug(season_name: str | None) -> str:
@@ -247,6 +254,7 @@ class EspnSource(FootballDataSource):
             round=((ev.get("season") or {}).get("slug") or ""),
             date=(ev.get("date", "") or "")[:10],
             kickoff=ev.get("date", "") or "",   # full ISO datetime (UTC)
+            home_colors=_colors(home), away_colors=_colors(away),
         )
 
     @staticmethod
@@ -330,6 +338,7 @@ class EspnSource(FootballDataSource):
             round=_round_slug((header.get("season") or {}).get("name")),
             date=(header.get("date") or comp.get("date", "") or "")[:10],
             kickoff=header.get("date") or comp.get("date", "") or "",
+            home_colors=_colors(home), away_colors=_colors(away),
         )
         match.goals, match.cards = self._events(data)
         match.stats = _team_stats(data)
@@ -437,15 +446,16 @@ def _key_notes(summary: dict, limit: int = 6) -> list[str]:
 _STANDINGS_BASE = "https://site.web.api.espn.com/apis/v2/sports/soccer"
 
 
-def standings(slug: str = "esp.1") -> list[dict]:
+def standings(slug: str = "esp.1", max_age: float | None = None) -> list[dict]:
     """Flattened league table for an ESPN soccer slug (esp.1 = La Liga).
 
     Returns rows pre-sorted by rank. Cached per (slug, day); on a failed fetch
-    falls back to the stale cache so the table still renders.
+    falls back to the stale cache so the table still renders. `max_age` shortens
+    the cache for a caller that needs the table as of right now.
     """
     from . import cache
     key = ("espn_standings", slug, date.today().isoformat())
-    cached = cache.get(key)
+    cached = cache.get(key, max_age=max_age)
     if cached is not None:
         return cached
     r = requests.get(f"{_STANDINGS_BASE}/{slug}/standings", timeout=30)
@@ -480,6 +490,7 @@ def _flatten_standings(data: dict) -> list[dict]:
         logos = team.get("logos") or []
         out.append({
             "rank": _num("rank"),
+            "id": str(team.get("id", "") or ""),
             "team": team.get("displayName", ""),
             "abbr": team.get("abbreviation", ""),
             "flag": (logos[0].get("href") if logos else team.get("logo", "")) or "",
@@ -493,4 +504,199 @@ def _flatten_standings(data: dict) -> list[dict]:
             "points": _num("points"),
         })
     out.sort(key=lambda r: r["rank"])
+    return out
+
+
+def table_after(match: Match, slug: str) -> list[dict]:
+    """The league table as it stands right after `match`, or [] when ESPN's
+    table cannot be shown to be exactly that.
+
+    ESPN only serves the table as of NOW, which describes this match only while
+    it is still each side's most recent game AND the table has already counted
+    it. Both are checked against each club's own schedule: the match must be the
+    latest completed fixture of both teams, and the table's games-played must
+    equal the completed fixtures the schedule lists. A table not yet updated at
+    full time, a re-render days later after both have played again, a cup with
+    no table at all — each returns [] and the video leaves the table out,
+    because a wrong league position stated on screen is worse than none.
+    """
+    event_id = str(match.fixture_id).rsplit("-", 1)[-1]
+    try:
+        rows = standings(slug, max_age=60)
+    except Exception:  # noqa: BLE001
+        return []
+    by_name = {r["team"]: r for r in rows}
+    for team in (match.home, match.away):
+        row = by_name.get(team)
+        if row is None or not row.get("id"):
+            return []
+        try:
+            completed = _completed_fixtures(slug, row["id"])
+        except Exception:  # noqa: BLE001
+            return []
+        if not completed or completed[-1] != event_id \
+                or len(completed) != row["played"]:
+            return []
+    return rows
+
+
+def _completed_fixtures(slug: str, team_id: str) -> list[str]:
+    """Event ids of a team's completed fixtures in one competition, oldest first."""
+    from . import cache
+    key = ("espn_schedule", slug, team_id)
+    data = cache.get(key, max_age=60)
+    if data is None:
+        r = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/"
+                         f"{slug}/teams/{team_id}/schedule", timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        cache.put(key, data)
+    done = []
+    for ev in data.get("events") or []:
+        status = (((ev.get("competitions") or [{}])[0].get("status") or {})
+                  .get("type") or {})
+        if status.get("completed"):
+            done.append((ev.get("date", ""), str(ev.get("id", ""))))
+    return [event for _, event in sorted(done)]
+
+
+# ---------------------------------------------------------------------------
+# Where each goal came from: ESPN's full play-by-play (the "core" API).
+# ---------------------------------------------------------------------------
+# The summary only says a goal was "assisted by X with a cross"; the core API
+# logs every pass, cross and shot of the match with Opta coordinates, so the
+# assisting ball can be drawn from where it really started. Coordinates are
+# from the acting team's point of view: X 0..100 toward the goal it attacks,
+# Y 0..100 from its RIGHT touchline to its left (checked on 335 cached goals:
+# shots "from the right side of the box" average Y 35, "left side" Y 62).
+_CORE = "https://sports.core.api.espn.com/v2/sports/soccer/leagues"
+_XY = ("fieldPositionX", "fieldPositionY", "fieldPosition2X", "fieldPosition2Y",
+       "goalPositionY", "goalPositionZ")
+
+
+def _athlete_id(participant: dict) -> str:
+    ref = (participant.get("athlete") or {}).get("$ref", "")
+    return ref.split("/athletes/")[-1].split("?")[0] if "/athletes/" in ref else ""
+
+
+def _plays(slug: str, event_id: str) -> list[dict]:
+    """Every play of a finished match, trimmed to what goal_geometry reads
+    (the raw feed is ~2 MB a match; this keeps ~10%)."""
+    from . import cache
+    key = ("espn_plays_v2", slug, event_id)
+    cached = cache.get(key, max_age=30 * 24 * 3600)
+    if cached is not None:
+        return cached
+    plays, page, pages = [], 1, 1
+    while page <= min(pages, 5):
+        r = requests.get(f"{_CORE}/{slug}/events/{event_id}/competitions/{event_id}/plays",
+                         params={"limit": 1000, "page": page}, timeout=30)
+        r.raise_for_status()
+        body = r.json()
+        pages = body.get("pageCount") or 1
+        for p in body.get("items") or []:
+            team = (p.get("team") or {}).get("$ref", "")
+            plays.append({"type": (p.get("type") or {}).get("text", ""),
+                          "text": p.get("text", ""),
+                          "team": team.split("/teams/")[-1].split("?")[0] if team else "",
+                          "ids": [_athlete_id(x) for x in p.get("participants") or []],
+                          "scoring": bool(p.get("scoringPlay")),
+                          "shootout": bool(p.get("shootout")),
+                          **{k: p.get(k) for k in _XY}})
+        page += 1
+    cache.put(key, plays)
+    return plays
+
+
+# Plays that move the ball from one place to another, and the restarts among
+# them: a move begins at its restart, so the walk back stops there.
+_BALL_MOVES = {"Pass", "Cross", "Free Kick", "Throw In", "Corner", "Goal Kick", "Kickoff"}
+_RESTARTS = {"Free Kick", "Throw In", "Corner", "Goal Kick", "Kickoff"}
+
+
+def _passer(play: dict) -> str:
+    m = re.match(r"\s*(.+?)\s+\(", play.get("text") or "")
+    return m.group(1) if m else ""
+
+
+def _build_up(plays: list[dict], ai: int, team: str, most: int = 12) -> list[dict]:
+    """The scoring side's whole move up to the assist, earliest first: every
+    pass, cross and restart of the same possession — so a short corner shows
+    the corner kick and a move from the back shows the goalkeeper's first ball.
+    A ball joins only if it ended where the next one began (give or take a
+    carry); the walk stops at the other side's touch, at the restart or corner
+    that started the move, or after `most` balls."""
+    chain = [plays[ai]]
+    j = ai - 1
+    while j >= 0 and len(chain) < most and ai - j <= 40:
+        q = plays[j]
+        if q["scoring"] or q["type"] == "Corner Awarded":
+            break
+        if team and q.get("team") and q["team"] != team:
+            break
+        if q["type"] in _BALL_MOVES and q["fieldPosition2X"] is not None:
+            head = chain[0]
+            gap = math.dist((q["fieldPosition2X"], q["fieldPosition2Y"]),
+                            (head["fieldPositionX"], head["fieldPositionY"]))
+            if gap > 30:
+                break
+            chain.insert(0, q)
+            if q["type"] in _RESTARTS:
+                break
+        j -= 1          # a take-on or a touch by the same side is stepped over
+    return [{"from": (q["fieldPositionX"], q["fieldPositionY"]),
+             "to": (q["fieldPosition2X"], q["fieldPosition2Y"]),
+             "cross": q["type"] == "Cross", "by": _passer(q)} for q in chain]
+
+
+def goal_geometry(match: Match, slug: str) -> dict[int, dict]:
+    """Where each goal of `match` was struck from, where it crossed the line
+    and, when assisted, the move that led to it — keyed by index into
+    match.goals:
+
+        {"shot": (X, Y), "mouth": (Y, Z) | None, "volley": bool,
+         "build": [{"from": (X, Y), "to": (X, Y), "cross": bool, "by": name}],
+         "assist": ((X1, Y1), (X2, Y2)) | None, "cross": bool}
+
+    "build" ends with the assist (the assister's last pass or cross before the
+    goal) and starts with the passes that fed it; "assist"/"cross" repeat its
+    last ball. Only what the play-by-play shows is given, so nothing is drawn
+    on a guess. Own goals are left out (their coordinates belong to the other
+    side). {} when the play-by-play cannot be had.
+    """
+    event_id = str(match.fixture_id).rsplit("-", 1)[-1]
+    try:
+        plays = _plays(slug, event_id)
+    except Exception:  # noqa: BLE001 — a diagram is a bonus, never a failure
+        return {}
+    scoring = [i for i, p in enumerate(plays) if p["scoring"] and not p["shootout"]]
+    used: set[int] = set()
+    out: dict[int, dict] = {}
+    for gi, g in enumerate(match.goals):
+        if "own" in (g.kind or "").lower() or not g.player:
+            continue
+        idx = next((i for i in scoring if i not in used and g.player in plays[i]["text"]), None)
+        if idx is None:
+            continue
+        used.add(idx)
+        p = plays[idx]
+        if p["fieldPositionX"] is None or p["fieldPositionY"] is None:
+            continue
+        geo = {"shot": (p["fieldPositionX"], p["fieldPositionY"]),
+               "mouth": ((p["goalPositionY"], p["goalPositionZ"])
+                         if p["goalPositionY"] else None),
+               "volley": p["type"].endswith("Volley"), "build": [], "assist": None,
+               "cross": False}
+        if len(p["ids"]) > 1 and p["ids"][1]:
+            for ai in range(idx - 1, max(-1, idx - 13), -1):
+                q = plays[ai]
+                if q["scoring"]:
+                    break
+                if q["ids"][:1] == [p["ids"][1]] and q["fieldPosition2X"] is not None:
+                    geo["build"] = _build_up(plays, ai, p.get("team", ""))
+                    geo["assist"] = ((q["fieldPositionX"], q["fieldPositionY"]),
+                                     (q["fieldPosition2X"], q["fieldPosition2Y"]))
+                    geo["cross"] = q["type"] == "Cross"
+                    break
+        out[gi] = geo
     return out

@@ -88,6 +88,12 @@ class Match:
     #          "minute · text", already in chronological order.
     stats: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # Each side's colours as the provider reports them, primary first, as hex
+    # without the '#' ("C8142F", "000000"). Only the video reads them, to tint
+    # its accents per team; empty when the source has none, and the graphics
+    # then fall back to the brand palette.
+    home_colors: tuple[str, ...] = ()
+    away_colors: tuple[str, ...] = ()
 
     @property
     def is_finished(self) -> bool:
