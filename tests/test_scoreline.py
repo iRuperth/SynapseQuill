@@ -75,3 +75,23 @@ def test_an_early_own_goal_in_your_favour_is_not_a_deficit():
                 Goal("Ana", "Athletic Club", "30", "Normal Goal"),
                 Goal("Cris", "Deportivo", "80", "Normal Goal")], 2, 1)
     assert not _was_comeback(m)
+
+
+def test_the_narrator_is_told_the_score_each_goal_leaves():
+    """Left to count ten goals itself, the model finished Rōnin FC 10-0 San
+    Lorenzo on "8-0" — twice. The facts now carry the running score."""
+    from pipeline.narrator import _facts_block
+    goals = [Goal(f"Jugador {i}", "Rōnin FC", str(10 + i), "Normal Goal") for i in range(10)]
+    m = Match(fixture_id=1, status="FT", home="Rōnin FC", away="San Lorenzo",
+              home_goals=10, away_goals=0, goals=goals)
+    facts = _facts_block(m)
+    assert "(score now Rōnin FC 1-0 San Lorenzo)" in facts
+    assert "(score now Rōnin FC 10-0 San Lorenzo)" in facts
+
+
+def test_no_running_score_is_stated_when_the_goals_do_not_add_up():
+    from pipeline.narrator import _facts_block
+    m = Match(fixture_id=1, status="FT", home="Rōnin FC", away="San Lorenzo",
+              home_goals=3, away_goals=0,
+              goals=[Goal("Jugador", "Rōnin FC", "12", "Normal Goal")])
+    assert "score now" not in _facts_block(m)

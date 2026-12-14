@@ -272,10 +272,23 @@ def _facts_block(match: Match) -> str:
     # and the card's reason ('a bad foul') are FACTS — surfaced here so the
     # narrator can be specific without inventing anything.
     events = []
+    # The score each goal leaves, so the model never has to keep count. Left to
+    # add them up itself it lost track in a long match: Rōnin FC 10-0 San
+    # Lorenzo was narrated to a final "8-0" twice, and both were thrown out by
+    # the guardrail. Omitted when the goals do not add up to the result
+    # (scoreline gives None), rather than stating a running score nobody knows.
+    from .scoreline import running_scores
+    ordered = sorted(match.goals, key=lambda x: _goal_min(x.minute))
+    scores = running_scores(match, [("goal", g) for g in ordered])
+    after = ({id(g): s for g, (_, s) in zip(ordered, scores, strict=True)}
+             if scores else {})
     for g in match.goals:
         kind = "penalty goal" if "Pen" in g.kind else (
             "own goal" if "Own" in g.kind else "goal")
         line = f"minute {g.minute}: {kind} for {g.team}, scored by {g.player}"
+        if id(g) in after:
+            h, a = after[id(g)]
+            line += f" (score now {match.home} {h}-{a} {match.away})"
         if g.description:
             line += f" — how it happened (a FACT, narrate the finish and any " \
                     f"assist exactly as stated): {g.description}"
