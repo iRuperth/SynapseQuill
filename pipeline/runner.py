@@ -208,9 +208,16 @@ def run_match(profile_id: str, match: Match, *,
     video_path = None
     if do_video:
         try:
-            on_step("media", "Collecting visuals (stock / graphics / flux)")
-            from .media_provider import build_visuals
-            images = build_visuals(cfg, match, fmt=fmt, on_step=on_step)
+            from .video_assembler import reel_background
+            if fmt.vertical and reel_background(cfg) == "brand":
+                # The reel draws its own white-and-gold backdrop: no crowd
+                # image to generate, pay for or wait on.
+                on_step("media", "Brand backdrop — no crowd image needed")
+                images = []
+            else:
+                on_step("media", "Collecting visuals (stock / graphics / flux)")
+                from .media_provider import build_visuals
+                images = build_visuals(cfg, match, fmt=fmt, on_step=on_step)
 
             on_step("voice", "Synthesising narration voice + subtitles")
             from .voice_generator import synthesize

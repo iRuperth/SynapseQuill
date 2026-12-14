@@ -1,10 +1,12 @@
 """
 video_assembler.py — assemble the final .mp4 from images + narration + subtitles.
 
-Builds a slideshow: each visual is shown for an even slice of the narration
-duration with a subtle Ken-Burns zoom, the narration audio underneath and
-burned-in subtitles. Mirrors Synapse Core's video_assembler approach, kept
-POC-simple.
+A vertical reel is a run of scenes that follow the voice (match_scenes, timed
+by scene_timeline): the result, each goal and card, the final whistle with the
+stats, the table and the call to action. The voice starts half a second in, so
+the kick-off whistle and the result land first; effects (sfx) and the music bed
+sit under it, through a soft limiter. The 16:9 render keeps the single animated
+screen of animated_graphics.
 
 Targets MoviePy 2.x (no moviepy.editor; with_* methods; Pillow-based TextClip).
 Requires ffmpeg (declared in the Dockerfile).
@@ -165,10 +167,137 @@ def _background_music(total: float, n_subs_goals: list[tuple[float, float]],
     return music.transform(scaler, apply_to=["audio"])
 
 
+# Silence before the voice: the kick-off whistle and the result slamming in
+# come first, which is also what the first frame of a Short has to sell.
+_LEAD = 0.5
+
+# What YouTube re-encodes from. A Short is transcoded whatever is uploaded, so
+# the master should not be the lossy step: CRF 18 keeps the flat colours and
+# fine text of the graphics free of banding and blocking, 30 fps keeps the
+# motion smooth, and +faststart lets the upload be processed while it streams.
+_ENCODE = dict(fps=30, codec="libx264", audio_codec="aac", audio_bitrate="192k",
+               preset="medium", pixel_format="yuv420p",
+               ffmpeg_params=["-crf", "18", "-movflags", "+faststart"])
+
+
+def reel_background(cfg: BrandProfile) -> str:
+    """What sits behind a vertical reel: "brand" (default) — the white and gold
+    lights with the logo's ball, drawn in code — or "crowd", the AI crowd photo
+    in the winner's colours (FLUX, an image generation per video). Set with
+    REEL_BACKGROUND in the profile or .env."""
+    value = str(cfg.get_secret("REEL_BACKGROUND") or "brand").strip().lower()
+    return value if value in ("brand", "crowd") else "brand"
+
+
+def _voice_gain(voice, ceiling: float = 0.89, most: float = 3.0) -> float:
+    """The gain that brings the voice's peak to `ceiling` (-1 dBFS), capped at
+    `most` (+9.5 dB) so a near-silent track is not blown up into noise."""
+    try:
+        peak = float(abs(voice.to_soundarray(fps=22050)).max())
+    except Exception:  # noqa: BLE001 — loudness is a nicety, never a failure
+        return 1.0
+    return min(most, ceiling / peak) if peak > 0 else 1.0
+
+
+def _espn_extras(match: Match) -> tuple[list[dict], dict[int, dict]]:
+    """What ESPN adds beyond the narration's facts, for its own competitions:
+    the table right after this match (espn.table_after) and where each goal
+    and its assist came from (espn.goal_geometry). Both best-effort: ([], {})
+    for a match ESPN does not cover, such as the lower Catalan tiers."""
+    from core import competitions
+
+    from .data_sources.espn import goal_geometry, table_after
+    slug = competitions.resolve(match.competition).get("espn_slug")
+    if not slug:
+        return [], {}
+    try:
+        table = table_after(match, slug)
+    except Exception:  # noqa: BLE001 — a table is a bonus, never a failure
+        table = []
+    return table, goal_geometry(match, slug)
+
+
+def _sfx_cues(scenes) -> list[tuple[float, str]]:
+    """Which effect plays when: the kick-off whistle and an impact as the
+    result lands, a whoosh on every scene change, an impact (and the crowd, if a
+    recording is installed) on each goal, a thud on a red card, and the final
+    whistle as the result is read out."""
+    cues = [(0.02, "whistle"), (0.12, "impact")]
+    for sc in scenes[1:]:
+        cues.append((max(0.0, sc.start - 0.05), "whoosh"))
+        if sc.kind == "goal" and sc.impact is not None:
+            cues += [(sc.impact, "impact"), (sc.impact, "crowd")]
+        elif sc.kind == "card" and sc.event.color == "Red":
+            cues.append((sc.impact if sc.impact is not None else sc.start + 0.12, "red"))
+        elif sc.kind == "final":
+            cues.append((sc.start + 0.15, "final_whistle"))
+    return cues
+
+
 def assemble(cfg: BrandProfile, match: Match, images: list[Path],
              audio_path: Path, subtitles: list[dict], metadata: dict,
              fmt: VideoFormat = REEL) -> Path:
-    """Render the .mp4 and return its path.
+    """Render the .mp4 and return its path: the scene reel for a vertical
+    format, the single animated screen for 16:9."""
+    if not fmt.vertical:
+        return _assemble_single_screen(cfg, match, images, audio_path, subtitles, fmt)
+
+    from moviepy import AudioFileClip, CompositeAudioClip, CompositeVideoClip, VideoClip
+
+    from . import sfx
+    from .match_scenes import ReelRenderer
+    from .scene_timeline import build
+
+    voice = AudioFileClip(str(audio_path))
+    total = float(voice.duration) + _LEAD
+    scenes = build(match, subtitles, total, lead=_LEAD)
+    ambience = [p for p in images if "ambience" in p.name]
+    crowd = str(ambience[0]) if ambience and reel_background(cfg) == "crowd" else None
+    table, geometry = _espn_extras(match)
+    renderer = ReelRenderer(match, scenes, fmt.width, fmt.height, total, backdrop=crowd,
+                            table=table, geometry=geometry)
+    graphics = VideoClip(renderer.make_frame, duration=total)
+
+    # Captions and music follow the voice, so they move with it.
+    shifted = [{**c, "start": c["start"] + _LEAD, "end": c["end"] + _LEAD}
+               for c in subtitles]
+    swells = [(sc.impact - 0.5, sc.impact + 2.5) for sc in scenes
+              if sc.kind == "goal" and sc.impact is not None]
+    base = float(os.getenv("MUSIC_VOLUME", "0.08"))
+    peak = float(os.getenv("MUSIC_VOLUME_PEAK", "0.12"))
+    tracks = [voice.with_start(_LEAD)]
+    music = _background_music(total, swells, base, peak)
+    if music is not None:
+        tracks.insert(0, music)
+    effects = sfx.track(total, _sfx_cues(scenes))
+    if effects is not None:
+        tracks.append(effects)
+    # Edge's voice peaks around -6 dBFS, which leaves a reel noticeably quieter
+    # than the Shorts around it (YouTube turns loud uploads down but never turns
+    # quiet ones up). The whole mix is raised until the VOICE peaks at -1 dBFS,
+    # so the voice/music balance tuned in .env is kept; the soft limiter then
+    # rounds off any effect that lands on top of a shout.
+    gain = _voice_gain(voice)
+    audio = CompositeAudioClip(tracks).with_duration(total)
+    audio = audio.transform(lambda get, t: sfx.soft_limit(get(t) * gain))
+
+    layers = [graphics, *_subtitle_clips(shifted, total, fmt)]
+    video = CompositeVideoClip(layers, size=(fmt.width, fmt.height)).with_audio(audio)
+    out = cfg.VIDEO_DIR / f"match_{match.fixture_id}.mp4"
+    video.write_videofile(str(out), logger=None, **_ENCODE)
+    voice.close()
+    video.close()
+    # The Short's cover, next to the video: upload_youtube sets it as the
+    # thumbnail, so the channel shows the result rather than whatever frame
+    # YouTube picks (a yellow card caught mid-transition, until now).
+    renderer.thumbnail().save(out.with_suffix(".jpg"), quality=90)
+    return out
+
+
+def _assemble_single_screen(cfg: BrandProfile, match: Match, images: list[Path],
+                            audio_path: Path, subtitles: list[dict],
+                            fmt: VideoFormat) -> Path:
+    """Render the 16:9 .mp4 and return its path.
 
     Animated broadcast graphics (crowd backdrop + crests + scoreboard + goal/card
     timeline) form the base; the crowd image is composited inside each frame
@@ -212,9 +341,7 @@ def assemble(cfg: BrandProfile, match: Match, images: list[Path],
     video = CompositeVideoClip(layers, size=(fmt.width, fmt.height)).with_audio(audio)
 
     out = cfg.VIDEO_DIR / f"match_{match.fixture_id}.mp4"
-    video.write_videofile(
-        str(out), fps=24, codec="libx264", audio_codec="aac", logger=None,
-    )
+    video.write_videofile(str(out), logger=None, **_ENCODE)
     audio.close()
     video.close()
     return out
@@ -249,9 +376,7 @@ def assemble_plain(cfg: BrandProfile, out_stem: str, backdrop: Path | None,
     video = CompositeVideoClip(layers, size=(fmt.width, fmt.height)).with_audio(audio)
 
     out = cfg.VIDEO_DIR / f"{out_stem}.mp4"
-    video.write_videofile(
-        str(out), fps=24, codec="libx264", audio_codec="aac", logger=None,
-    )
+    video.write_videofile(str(out), logger=None, **_ENCODE)
     audio.close()
     video.close()
     return out
