@@ -174,12 +174,17 @@ def side_accents(match: Match):
 
 
 # ── Sprites (small RGBA images, cached) ─────────────────────────────────
+def _sprite_pad(stroke: int = 0, shadow: bool = False) -> int:
+    """Transparent margin round a text sprite's glyphs (room for the shadow)."""
+    return stroke + (10 if shadow else 4)
+
+
 @lru_cache(maxsize=1024)
 def _text_sprite(text: str, kind: str, size: int, fill=WHITE, stroke: int = 0,
                  stroke_fill=INK, shadow: bool = False) -> Image.Image:
     f = _font(kind, size)
     left, top, right, bottom = f.getbbox(text, stroke_width=stroke)
-    pad = stroke + (10 if shadow else 4)
+    pad = _sprite_pad(stroke, shadow)
     img = Image.new("RGBA", (right - left + 2 * pad, bottom - top + 2 * pad), (0, 0, 0, 0))
     if shadow:
         sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
@@ -259,12 +264,19 @@ def _crest_raw(url: str) -> Image.Image | None:
 @lru_cache(maxsize=64)
 def _crest_sprite(url: str, size: int, name: str, accent) -> Image.Image:
     """The club's crest fitted into size×size, or a round badge with its
-    initials when the feed has no crest (the lower Catalan tiers)."""
+    initials when the feed has no crest (the lower Catalan tiers).
+
+    Fitted both ways: trimmed to what is actually drawn, then scaled up or
+    down until it fills the box. Shrinking only, a 60-pixel thumbnail stayed
+    60 pixels — San Lorenzo's crest on the 10-0 reel, at a fraction of
+    Rōnin's — and a crest with wide transparent margins looked smaller than
+    its rival's in a box of the same size."""
     raw = _crest_raw(url)
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     if raw is not None:
-        c = raw.copy()
-        c.thumbnail((size, size), Image.LANCZOS)
+        c = raw.crop(raw.getchannel("A").getbbox() or (0, 0, raw.width, raw.height))
+        k = size / max(c.width, c.height)
+        c = c.resize((max(1, round(c.width * k)), max(1, round(c.height * k))), Image.LANCZOS)
         img.alpha_composite(c, ((size - c.width) // 2, (size - c.height) // 2))
         return img
     d = ImageDraw.Draw(img)
@@ -310,6 +322,41 @@ def _blit(base: Image.Image, sprite: Image.Image, cx: float, cy: float, *,
     if ex <= sx or ey <= sy:
         return
     base.alpha_composite(s, (x + sx, y + sy), (sx, sy, ex, ey))
+
+
+def _scoreline(img: Image.Image, home: int, away: int, cx: float, cy: float, *,
+               size: int, offset: float, room: float, dash: Image.Image,
+               fills=(WHITE, WHITE), alpha: float = 1.0, scale: float = 1.0,
+               **style) -> None:
+    """A score drawn as one group — home number, dash, away number — centred on
+    `cx`. Each number keeps the distance from the dash that a single digit has
+    when centred `offset` px from `cx`, and grows AWAY from it. A two-digit
+    score wider than `room` (the space it may take between the crests) is drawn
+    smaller as a whole; one digit a side keeps its size and its dash on `cx`.
+
+    Every scoreline used to be two numbers centred at fixed points either side
+    of the dash: right for one digit each, and wrong for ten — Rōnin FC 10-0 San
+    Lorenzo put its "10" on top of the dash."""
+    zero = _text_sprite("0", "head", size, fills[0], **style).width
+    # A number's inner (sprite) edge to the dash centre — never so close that
+    # the glyph touches the dash: the cover's layout left 0.7 px between them.
+    pad = _sprite_pad(style.get("stroke", 0), style.get("shadow", False))
+    inner = max(offset - zero / 2, dash.width / 2 - pad + dash.height * 0.65)
+    hs = _text_sprite(str(home), "head", size, fills[0], **style)
+    as_ = _text_sprite(str(away), "head", size, fills[1], **style)
+    for _ in range(4):
+        wide = hs.width + as_.width + 2 * inner
+        if max(home, away) < 10 or wide <= room or size <= 24:
+            break
+        size = max(24, int(size * (room - 2 * inner) / (hs.width + as_.width)))
+        hs = _text_sprite(str(home), "head", size, fills[0], **style)
+        as_ = _text_sprite(str(away), "head", size, fills[1], **style)
+    # One digit a side keeps the dash on cx, as it always was; a longer score is
+    # centred as a group, so the "10" does not crowd its crest.
+    x = cx if max(home, away) < 10 else cx + (hs.width - as_.width) / 2
+    _blit(img, hs, x - inner, cy, alpha=alpha, scale=scale, anchor="r")
+    _blit(img, as_, x + inner, cy, alpha=alpha, scale=scale, anchor="l")
+    _blit(img, dash, x, cy, alpha=alpha)
 
 
 def _wrap(text: str, f: ImageFont.FreeTypeFont, max_w: float, max_lines: int = 2) -> list[str]:
@@ -1034,12 +1081,13 @@ class ReelRenderer:
             for k, line in enumerate(_wrap(team.upper(), f, W * 0.36)):
                 _blit(img, _text_sprite(line, "cond", 54, WHITE, shadow=True),
                       self.X(fx), cy + size / 2 + 48 + k * 56)
-        for val, fx in ((m.home_goals or 0, 0.41), (m.away_goals or 0, 0.59)):
-            _blit(img, _text_sprite(str(val), "head", 230, WHITE, stroke=8, stroke_fill=INK,
-                                    shadow=True), self.X(fx), cy)
         dash = Image.new("RGBA", (54, 18), (0, 0, 0, 0))
         ImageDraw.Draw(dash).rounded_rectangle([0, 0, 53, 17], radius=9, fill=WHITE)
-        _blit(img, dash, W / 2, cy)
+        # room, here and in every scene: the gap between the two crests' boxes
+        # less 0.035 W of air on each side, so a long score never touches one.
+        _scoreline(img, m.home_goals or 0, m.away_goals or 0, W / 2, cy, size=230,
+                   offset=W * 0.09, room=W * 0.55 - size, dash=dash,
+                   stroke=8, stroke_fill=INK, shadow=True)
         info = [competitions.name_es(m.competition).upper()]
         stage = _STAGE_ES.get(m.round or "")
         if stage:
@@ -1231,12 +1279,11 @@ class ReelRenderer:
         if score is not None:
             d.rounded_rectangle([bx0, 6, bx0 + box_w, h - 7], radius=(h - 13) // 2,
                                 fill=(255, 255, 255, 235))
-            ss = int(h * 0.62)
-            num_h = _text_sprite(str(score[0]), "head", ss, INK)
-            num_a = _text_sprite(str(score[1]), "head", ss, INK)
-            _blit(bug, num_h, w / 2 - box_w * 0.25, h / 2, scale=pop)
-            _blit(bug, num_a, w / 2 + box_w * 0.25, h / 2, scale=pop)
-            d.rounded_rectangle([w / 2 - 9, h / 2 - 3, w / 2 + 9, h / 2 + 3], radius=3, fill=INK)
+            dash = Image.new("RGBA", (18, 6), (0, 0, 0, 0))
+            ImageDraw.Draw(dash).rounded_rectangle([0, 0, 17, 5], radius=3, fill=INK)
+            _scoreline(bug, score[0], score[1], w / 2, h / 2, size=int(h * 0.62),
+                       offset=box_w * 0.25, room=box_w - 20, dash=dash, fills=(INK, INK),
+                       scale=pop)
         _blit(img, bug, W / 2, cy, alpha=slide)
 
     def _headline(self, img: Image.Image, text: str, color, lt: float, *,
@@ -1350,17 +1397,12 @@ class ReelRenderer:
 
         s = _p(lt, 0.1, 0.32)
         if s > 0:
-            score_size = 190
-            hs = _text_sprite(str(m.home_goals or 0), "head", score_size, WHITE, stroke=6,
-                              stroke_fill=INK, shadow=True)
-            as_ = _text_sprite(str(m.away_goals or 0), "head", score_size, WHITE, stroke=6,
-                               stroke_fill=INK, shadow=True)
-            scale = 1.0 + 0.7 * (1 - _out(s))
-            _blit(img, hs, W / 2 - W * 0.085, cy, alpha=min(1.0, s * 2), scale=scale)
-            _blit(img, as_, W / 2 + W * 0.085, cy, alpha=min(1.0, s * 2), scale=scale)
             dash = Image.new("RGBA", (40, 14), (0, 0, 0, 0))
             ImageDraw.Draw(dash).rounded_rectangle([0, 0, 39, 13], radius=6, fill=WHITE)
-            _blit(img, dash, W / 2, cy, alpha=min(1.0, s * 2))
+            _scoreline(img, m.home_goals or 0, m.away_goals or 0, W / 2, cy, size=190,
+                       offset=W * 0.085, room=W * 0.53 - size, dash=dash,
+                       alpha=min(1.0, s * 2), scale=1.0 + 0.7 * (1 - _out(s)),
+                       stroke=6, stroke_fill=INK, shadow=True)
 
         info = [competitions.name_es(m.competition).upper()]
         stage = _STAGE_ES.get(m.round or "")
@@ -1636,13 +1678,12 @@ class ReelRenderer:
         if (m.home_goals or 0) != (m.away_goals or 0):
             hcol, acol = ((GOLD, WHITE) if (m.home_goals or 0) > (m.away_goals or 0)
                           else (WHITE, GOLD))
-        for val, fx, col in ((m.home_goals or 0, 0.39, hcol), (m.away_goals or 0, 0.61, acol)):
-            _blit(img, _text_sprite(str(val), "head", 150, col, stroke=5, stroke_fill=INK,
-                                    shadow=True), self.X(fx), cy, alpha=min(1.0, q * 2),
-                  scale=1.0 + 0.4 * (1 - _out(q)))
         dash = Image.new("RGBA", (34, 12), (0, 0, 0, 0))
         ImageDraw.Draw(dash).rounded_rectangle([0, 0, 33, 11], radius=5, fill=WHITE)
-        _blit(img, dash, W / 2, cy, alpha=min(1.0, q * 2))
+        _scoreline(img, m.home_goals or 0, m.away_goals or 0, W / 2, cy, size=150,
+                   offset=W * 0.11, room=W * 0.59 - size, dash=dash, fills=(hcol, acol),
+                   alpha=min(1.0, q * 2), scale=1.0 + 0.4 * (1 - _out(q)),
+                   stroke=5, stroke_fill=INK, shadow=True)
         if m.home_pens is not None and m.away_pens is not None:
             _blit(img, _text_sprite(f"PENALTIS  {m.home_pens}-{m.away_pens}", "cond", 40, GOLD),
                   W / 2, cy + 98, alpha=q)
@@ -1748,12 +1789,14 @@ class ReelRenderer:
                 q = _out(_p(lt, 0.0, 0.35))
                 _blit(img, _crest_sprite(url, size, team, accent), self.X(fx), cy, alpha=q)
             q = _out(_p(lt, 0.1, 0.35))
-            _blit(img, _text_sprite(f"{m.home_goals or 0}   {m.away_goals or 0}", "head", 140,
-                                    WHITE, stroke=5, stroke_fill=INK, shadow=True),
-                  W / 2, cy, alpha=q)
             dash = Image.new("RGBA", (34, 12), (0, 0, 0, 0))
             ImageDraw.Draw(dash).rounded_rectangle([0, 0, 33, 11], radius=5, fill=WHITE)
-            _blit(img, dash, W / 2, cy, alpha=q)
+            style = dict(stroke=5, stroke_fill=INK, shadow=True)
+            pair = _text_sprite("0   0", "head", 140, WHITE, **style).width
+            zero = _text_sprite("0", "head", 140, WHITE, **style).width
+            _scoreline(img, m.home_goals or 0, m.away_goals or 0, W / 2, cy, size=140,
+                       offset=(pair - zero) / 2, room=W * 0.53 - size, dash=dash, alpha=q,
+                       **style)
             y = self.Y(0.30)
 
         from .narrator import _comment_question

@@ -101,6 +101,16 @@ def _text(fragment: str) -> str:
     return re.sub(r"\s+", " ", _html.unescape(bare)).strip()
 
 
+def _crest(url: str) -> str:
+    """A crest at a size worth drawing. The rivals' crests come from resfu's CDN
+    as 60-pixel thumbnails ("…/3829.png?size=60x"), which is what put San
+    Lorenzo's crest on the 10-0 reel at a fraction of Rōnin's; the same CDN
+    serves any width it is asked for."""
+    if "resfu.com/" in url:
+        return re.sub(r"([?&]size=)\d+x", r"\g<1>500x", url)
+    return url
+
+
 def _minute_key(goal: Goal) -> tuple[int, int]:
     base, _, extra = goal.minute.partition("+")
     return int(base), int(extra or 0)
@@ -200,8 +210,8 @@ def parse_match(slug: str, page: str) -> Match | None:
         home=home, away=away,
         home_goals=home_goals, away_goals=away_goals,
         home_pens=home_pens, away_pens=away_pens,
-        home_logo=(home_team.get("logo") or "").strip(),
-        away_logo=(away_team.get("logo") or "").strip(),
+        home_logo=_crest((home_team.get("logo") or "").strip()),
+        away_logo=_crest((away_team.get("logo") or "").strip()),
         venue=(place.get("name") or "").strip() if town else "", city=town,
         competition=f"{competition}. {rnd}" if rnd else competition,
         round=rnd,
