@@ -6,9 +6,33 @@ key-rotation pattern from Synapse Core's core/cerebras.py.
 """
 
 import os
+import re
 import time
 
 import requests
+
+# A rate limit that says how long it needs. Groq answers a request over its
+# tokens-per-minute budget with "retry-after: 7" — seconds, not a day — and with
+# a single key the rotation below has nowhere to go but straight down the
+# fallback chain, whose other steps may be out of credit (DeepSeek's 402) or
+# simply worse at the job: a 10-goal Rōnin match went through all three of its
+# narration attempts in under a minute that way and got no video. Waiting out a
+# short limit on the same model is cheaper than either. Anything longer than
+# _SHORT_WAIT is a daily quota, which waiting here cannot fix.
+_SHORT_WAIT = 30.0
+_SHORT_WAITS = 3                  # per call, so a stuck limit still hands over
+
+
+def _retry_after(resp) -> float | None:
+    """Seconds the server asked for before the next request, when it said."""
+    raw = (getattr(resp, "headers", None) or {}).get("retry-after")
+    try:
+        if raw is not None:
+            return float(raw)
+    except (TypeError, ValueError):
+        pass
+    said = re.search(r"try again in (\d+(?:\.\d+)?)s", getattr(resp, "text", "") or "")
+    return float(said.group(1)) if said else None
 
 
 def _load_keys(base_var: str) -> list[str]:
@@ -45,6 +69,7 @@ def chat_completion(*, url: str, key_var: str, model: str, messages: list,
     # Keys that answered 401/402 on this call. A dead key is dead for the whole
     # call, so one lap of the keyring is the whole of what is worth trying.
     dead_keys: set = set()
+    short_waits = 0
     attempt = -1
     while attempt + 1 < attempts:
         attempt += 1
@@ -60,6 +85,16 @@ def chat_completion(*, url: str, key_var: str, model: str, messages: list,
         )
         if resp.status_code == 429:
             _idx[key_var] += 1
+            pause = _retry_after(resp)
+            # Every key has had its turn (always true with one key) and the
+            # server named a short wait: take it, on the same model.
+            if (_idx[key_var] % len(keys) == 0 and pause is not None
+                    and pause <= _SHORT_WAIT and short_waits < _SHORT_WAITS):
+                short_waits += 1
+                print(f"[{label}] {key_var} rate-limited for {pause:g}s — waiting it out")
+                time.sleep(pause + 0.5)
+                attempts += 1
+                continue
             last_attempt = attempt == attempts - 1
             if _idx[key_var] % len(keys) == 0 and attempt > 0:
                 # Only wait if another attempt will actually use the wait. On the

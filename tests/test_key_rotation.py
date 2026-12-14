@@ -140,3 +140,63 @@ def test_a_live_first_key_is_untouched(monkeypatch):
     )
     assert out == "OK"
     assert calls == ["live"], "a working key must not rotate away"
+
+
+# ── a rate limit that says how long it needs ─────────────────────────────
+class _Limited(_Resp):
+    """A 429 as Groq sends it for its per-minute budget: with retry-after."""
+
+    def __init__(self, seconds):
+        super().__init__(429, text="Rate limit reached on tokens per minute (TPM). "
+                                   f"Please try again in {seconds}s.")
+        self.headers = {"retry-after": str(seconds)}
+
+    def raise_for_status(self):
+        raise requests.HTTPError(f"429 {self.text}", response=self)
+
+
+def _single_key(monkeypatch, replies):
+    """One key, answering `replies` in turn; returns (result or error, calls, sleeps)."""
+    monkeypatch.setenv("T_KEY", "only")
+    calls, sleeps = [], []
+    queue = list(replies)
+
+    def _post(url, headers=None, json=None, timeout=None):
+        calls.append(1)
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+    monkeypatch.setattr(oc.requests, "post", _post)
+    monkeypatch.setattr(oc.time, "sleep", sleeps.append)
+    try:
+        out = oc.chat_completion(url=_URL, key_var="T_KEY", model="m",
+                                 messages=[{"role": "user", "content": "hi"}],
+                                 max_tokens=10, timeout=5, label="test")
+    except requests.HTTPError as e:
+        out = e
+    return out, calls, sleeps
+
+
+def test_a_short_rate_limit_is_waited_out_on_the_same_model(monkeypatch):
+    """Rōnin FC 10-0 San Lorenzo: the one Groq key ran out of its minute's
+    tokens, the call fell straight down a chain whose next step had no credit,
+    and the match got no video. Groq had said to wait seven seconds."""
+    out, calls, sleeps = _single_key(monkeypatch, [_Limited(7), _Resp(200, _GOOD)])
+    assert out == "OK" and len(calls) == 2
+    assert sleeps == [7.5]
+
+
+def test_a_daily_quota_is_handed_to_the_chain_without_waiting(monkeypatch):
+    out, calls, sleeps = _single_key(monkeypatch, [_Limited(3600)])
+    assert isinstance(out, requests.HTTPError) and sleeps == []
+
+
+def test_waiting_is_bounded_when_the_limit_never_clears(monkeypatch):
+    out, calls, sleeps = _single_key(monkeypatch, [_Limited(2)])
+    assert isinstance(out, requests.HTTPError)
+    assert sleeps.count(2.5) == 3 and len(calls) <= 6
+
+
+def test_the_wait_is_read_from_the_message_when_the_header_is_missing(monkeypatch):
+    limited = _Limited(4)
+    limited.headers = {}
+    out, calls, sleeps = _single_key(monkeypatch, [limited, _Resp(200, _GOOD)])
+    assert out == "OK" and sleeps == [4.5]
