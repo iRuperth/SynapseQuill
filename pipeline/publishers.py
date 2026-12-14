@@ -165,6 +165,22 @@ def _resumable_upload(request):
     return response
 
 
+# Viewer languages YouTube would otherwise machine-translate the title and
+# description into. Each gets the channel's own text as its "translation", so a
+# viewer whose app is in English reads the Spanish original, not YouTube's
+# automatic English rendering of it.
+_VIEWER_LANGUAGES = ("en", "pt", "fr", "it", "de")
+
+
+def localized_snippet(cfg: BrandProfile, title: str, description: str) -> tuple[dict, dict]:
+    """(snippet language fields, localizations) that keep the title and the
+    description in the channel's language for every viewer."""
+    lang = getattr(cfg, "LANGUAGE", "es") or "es"
+    text = {"title": title, "description": description}
+    return ({"defaultLanguage": lang, "defaultAudioLanguage": lang},
+            {code: dict(text) for code in {lang, *_VIEWER_LANGUAGES}})
+
+
 def upload_youtube(cfg: BrandProfile, video_path: Path, metadata: dict) -> str:
     """Upload `video_path` and return the watch URL."""
     from googleapiclient.discovery import build
@@ -180,32 +196,72 @@ def upload_youtube(cfg: BrandProfile, video_path: Path, metadata: dict) -> str:
     youtube = build("youtube", "v3", http=_timed_http(creds))
 
     tags = metadata.get("tags", [])
+    title = metadata.get("title", "")[:100]
+    # Hashtags only count as VISIBLE on YouTube when they're in the
+    # description (the `tags` field below is an invisible search-only
+    # metadata list). YouTube honours at most 15 hashtags in the
+    # description, so append the first 15.
+    description = _description_with_hashtags(metadata.get("description", ""), tags)
+    language, localizations = localized_snippet(cfg, title, description)
     body = {
         "snippet": {
-            "title": metadata.get("title", "")[:100],
-            # Hashtags only count as VISIBLE on YouTube when they're in the
-            # description (the `tags` field below is an invisible search-only
-            # metadata list). YouTube honours at most 15 hashtags in the
-            # description, so append the first 15.
-            "description": _description_with_hashtags(
-                metadata.get("description", ""), tags),
+            "title": title,
+            "description": description,
             "tags": [t.lstrip("#") for t in tags][:500],
             "categoryId": "17",   # Sports
+            **language,
         },
+        "localizations": localizations,
         "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
     }
 
     media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True)
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    request = youtube.videos().insert(part="snippet,status,localizations", body=body,
+                                      media_body=media)
 
     response = _resumable_upload(request)
     video_id = response["id"]
+
+    # The cover rendered next to the video (video_assembler), if there is one.
+    # Set only once YouTube has processed the video: set straight after the
+    # upload, it replaced the wide thumbnails but never got its vertical Shorts
+    # version, so the Shorts shelf went on showing an automatic frame (a yellow
+    # card) while search showed the cover. A refused thumbnail — an unverified
+    # channel, a quota hiccup — must never cost the upload already done.
+    cover = Path(video_path).with_suffix(".jpg")
+    if cover.exists():
+        _wait_until_processed(youtube, video_id)
+        try:
+            youtube.thumbnails().set(
+                videoId=video_id,
+                media_body=MediaFileUpload(str(cover), mimetype="image/jpeg")).execute()
+        except Exception as e:  # noqa: BLE001
+            print(f"[youtube] thumbnail not set for {video_id}: {str(e)[:160]}")
 
     # Add to the profile's playlist, e.g. Reels Mundial 2026, if configured.
     if cfg.YOUTUBE_PLAYLIST_ID:
         _add_to_playlist(youtube, cfg.YOUTUBE_PLAYLIST_ID, video_id)
 
     return f"https://youtube.com/watch?v={video_id}"
+
+
+def _wait_until_processed(youtube, video_id: str, limit: float = 300.0,
+                          every: float = 10.0) -> str | None:
+    """Poll until YouTube has finished processing `video_id` (or `limit`
+    seconds pass); returns the final processing status, or None on timeout."""
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        try:
+            items = youtube.videos().list(part="processingDetails",
+                                          id=video_id).execute().get("items") or []
+            status = (items[0].get("processingDetails") or {}).get("processingStatus") \
+                if items else None
+            if status in ("succeeded", "failed", "terminated"):
+                return status
+        except Exception:  # noqa: BLE001 — a status hiccup just means wait more
+            pass
+        time.sleep(every)
+    return None
 
 
 def cleanup_local_artifacts(youtube_url: str, paths, *,

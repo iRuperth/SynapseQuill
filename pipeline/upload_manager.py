@@ -94,7 +94,8 @@ def upload_content(cfg: BrandProfile, content_id: str) -> dict:
 
 
 def _local_artifacts(cfg: BrandProfile, content_id: str, record: dict) -> list[Path]:
-    """What one generated item leaves on disk: its .mp4 and its crowd images.
+    """What one generated item leaves on disk: its .mp4, its cover .jpg and its
+    crowd images.
 
     Deliberately NOT the match narration audio: single-match runs all write the
     same scratch "narration.mp3", so deleting it from here — long after
@@ -102,7 +103,8 @@ def _local_artifacts(cfg: BrandProfile, content_id: str, record: dict) -> list[P
     a match being rendered right now. runner.py cleans it inline, where it is
     still ours.
     """
-    artifacts = [_video_path(cfg, content_id), cfg.IMAGE_DIR / content_id]
+    artifacts = [_video_path(cfg, content_id), _video_path(cfg, content_id).with_suffix(".jpg"),
+                 cfg.IMAGE_DIR / content_id]
     if record.get("type") == "digest":
         # A digest's heavy pieces are per-SEGMENT and named after each match, not
         # after the digest itself.

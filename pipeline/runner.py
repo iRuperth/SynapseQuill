@@ -10,6 +10,7 @@ background tasks (mirrors Synapse Core's run_pipeline).
 import json
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from core.brand_config import BrandProfile
 
@@ -335,7 +336,7 @@ def run_match(profile_id: str, match: Match, *,
             from .publishers import cleanup_local_artifacts
             cleanup_local_artifacts(
                 result["youtube_url"],
-                [video_path, locals().get("audio_path"),
+                [video_path, Path(video_path).with_suffix(".jpg"), locals().get("audio_path"),
                  cfg.IMAGE_DIR / f"match_{match.fixture_id}"],
                 on_step=on_step)
         except Exception as e:  # noqa: BLE001
