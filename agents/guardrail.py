@@ -16,7 +16,7 @@ import re
 
 from json_repair import repair_json
 
-from core.llm import call_llm
+from core.llm import call_llm, extract_json
 from pipeline.match_monitor import Match
 
 
@@ -1113,29 +1113,6 @@ _JUDGE_SYS = (
 # reasoning plus the verdict.
 _JUDGE_MAX_TOKENS = 1200
 
-# Some models wrap their thinking in <think>…</think> and then answer; others
-# print prose and end with the JSON. Strip the think block, then take the LAST
-# balanced {...} — the last one is the verdict, since anything the model quotes
-# while reasoning comes earlier.
-_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.S | re.I)
-
-
-def _extract_json(raw: str) -> str:
-    """Pull the verdict object out of a reasoning model's reply."""
-    cleaned = _THINK_RE.sub(" ", raw or "").strip()
-    start, depth = None, 0
-    best = ""
-    for i, ch in enumerate(cleaned):
-        if ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth:
-            depth -= 1
-            if depth == 0 and start is not None:
-                best = cleaned[start:i + 1]      # keep the last complete object
-    return best or cleaned
-
 
 def llm_judge(match: Match, text: str, language: str, *, provider: str | None = None,
               model: str | None = None) -> dict:
@@ -1152,7 +1129,7 @@ def llm_judge(match: Match, text: str, language: str, *, provider: str | None = 
         label="Guardrail",
     )
     try:
-        data = json.loads(repair_json(_extract_json(raw)))
+        data = json.loads(repair_json(extract_json(raw)))
         if not isinstance(data, dict) or "grounded" not in data:
             raise ValueError("judge returned no usable verdict")
     except Exception as e:

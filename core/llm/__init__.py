@@ -15,7 +15,11 @@ Two ways to talk to an LLM, both honouring LLM_PROVIDER (env or per-profile):
 Providers: groq | gemini | cerebras | deepseek | ollama
 """
 
+import json
 import os
+import re
+
+from json_repair import repair_json
 
 from .cerebras import call_cerebras
 from .deepseek import call_deepseek
@@ -125,6 +129,47 @@ def call_llm(messages: list, provider: str | None = None, max_tokens: int = 2000
             except Exception as step_error:  # noqa: BLE001
                 print(f"[{label}] {shown} failed ({step_error})")
         raise primary_error
+
+
+# Some models wrap their thinking in <think>…</think> and then answer; others
+# print prose and end with the JSON. Strip the think block, then take the LAST
+# balanced {...} — the last one is the answer, since anything the model quotes
+# while reasoning comes earlier.
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.S | re.I)
+
+
+def extract_json(raw: str) -> str:
+    """Pull the answer object out of a reasoning model's reply."""
+    cleaned = _THINK_RE.sub(" ", raw or "").strip()
+    start, depth = None, 0
+    best = ""
+    for i, ch in enumerate(cleaned):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0 and start is not None:
+                best = cleaned[start:i + 1]      # keep the last complete object
+    return best or cleaned
+
+
+def json_object(raw: str) -> dict:
+    """The JSON object a model answered with, or {} when it gave none.
+
+    repair_json alone is not enough for this: handed a reply holding more than
+    one JSON value it returns them as a LIST, and every caller then reads the
+    result with .get(). The fallback chain's reasoning model does exactly that —
+    a <think> block that quotes a brace, two drafts in a row, the object wrapped
+    in [...] — and the AttributeError took the whole match down with it, so
+    Getafe 3-1 Sevilla got no video at all because of how one reply was shaped.
+    """
+    try:
+        data = json.loads(repair_json(extract_json(raw)))
+    except Exception:  # noqa: BLE001 — unparseable is "no object", not a crash
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def get_llm(provider: str | None = None, temperature: float = 0.7):

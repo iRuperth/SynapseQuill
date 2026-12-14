@@ -11,7 +11,7 @@ Multi-language: ES / EN / FR / IT, selected by the profile language.
 import re
 
 from core import competitions
-from core.llm import call_llm
+from core.llm import call_llm, json_object
 
 from .match_monitor import Match
 from .wc_calendar import _phase_for
@@ -914,13 +914,7 @@ def topic_metadata(topic: str, narration: str, *, language: str = "es",
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
         provider=provider, max_tokens=400, label="YT-Meta-Topic",
     )
-    import json
-
-    from json_repair import repair_json
-    try:
-        data = json.loads(repair_json(raw))
-    except Exception:
-        data = {}
+    data = json_object(raw)
     return {
         "title": (data.get("title") or topic)[:90],
         "description": data.get("description") or topic,
@@ -1107,13 +1101,7 @@ def youtube_metadata(match: Match, *, language: str = "es", provider: str | None
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
         provider=provider, max_tokens=400, label="YT-Meta",
     )
-    import json
-
-    from json_repair import repair_json
-    try:
-        data = json.loads(repair_json(raw))
-    except Exception:
-        data = {}
+    data = json_object(raw)
     return {
         "title": _finalise_title(data.get("title", ""), match),
         "description": data.get("description") or _scoreline_es(match.scoreline),
