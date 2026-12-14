@@ -89,12 +89,20 @@ def upload_content(cfg: BrandProfile, content_id: str) -> dict:
     # The record JSON is never touched: it holds the url and is what stops the
     # item being published twice.
     from pipeline.publishers import cleanup_local_artifacts
-    # The .mp4 and this item's own crowd images. Deliberately NOT the match
-    # narration audio: single-match runs all write the same scratch
-    # "narration.mp3", so deleting it here — long after generation, from a
-    # different process — could pull the audio out from under a match being
-    # rendered right now. runner.py cleans it inline, where it is still ours.
-    artifacts = [vid, cfg.IMAGE_DIR / content_id]
+    cleanup_local_artifacts(url, _local_artifacts(cfg, content_id, record))
+    return {"ok": True, "youtube_url": url, "privacy": privacy}
+
+
+def _local_artifacts(cfg: BrandProfile, content_id: str, record: dict) -> list[Path]:
+    """What one generated item leaves on disk: its .mp4 and its crowd images.
+
+    Deliberately NOT the match narration audio: single-match runs all write the
+    same scratch "narration.mp3", so deleting it from here — long after
+    generation, from a different process — could pull the audio out from under
+    a match being rendered right now. runner.py cleans it inline, where it is
+    still ours.
+    """
+    artifacts = [_video_path(cfg, content_id), cfg.IMAGE_DIR / content_id]
     if record.get("type") == "digest":
         # A digest's heavy pieces are per-SEGMENT and named after each match, not
         # after the digest itself.
@@ -104,8 +112,57 @@ def upload_content(cfg: BrandProfile, content_id: str) -> dict:
                 continue
             artifacts.append(cfg.OUTPUT_DIR / f"seg_{fid}.mp3")
             artifacts.append(cfg.IMAGE_DIR / f"match_{fid}")
-    cleanup_local_artifacts(url, artifacts)
-    return {"ok": True, "youtube_url": url, "privacy": privacy}
+    return artifacts
+
+
+def discard_local_copies(cfg: BrandProfile) -> list[tuple[str, str]]:
+    """Delete every rendered video this machine will never upload.
+
+    Returns (content_id, why) for each one removed. Two kinds go:
+
+      • one already on YouTube — its record carries the URL. The published copy
+        is the source of truth, and a local one outlives its upload whenever a
+        re-render rewrites a match that is already up, because the uploader
+        skips anything with a URL and so nothing ever came back to clean it.
+      • on a profile with youtube.keep_held_videos off, one the guardrail held
+        back. It would otherwise wait on disk for a review that may never come;
+        three sat there for weeks. Its record stays, so the match is neither
+        regenerated nor forgotten, and publishing it means generating it again.
+
+    A video still waiting for its upload is never touched, and neither is an
+    .mp4 with no record yet, which is what a match being rendered looks like.
+    """
+    from pipeline.publishers import cleanup_local_artifacts
+    removed = []
+    for f in sorted(cfg.CONTENT_DIR.glob("*.json")):
+        cid = f.stem
+        if not _valid_id(cid) or not _video_path(cfg, cid).exists():
+            continue
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if rec.get("youtube_url"):
+            if cleanup_local_artifacts(rec["youtube_url"], _local_artifacts(cfg, cid, rec)):
+                removed.append((cid, "already on YouTube"))
+        elif not cfg.KEEP_HELD_VIDEOS and (reasons := hold_reasons(rec)):
+            _delete(_local_artifacts(cfg, cid, rec))
+            removed.append((cid, "held back — " + "; ".join(reasons)))
+    return removed
+
+
+def _delete(paths) -> None:
+    """Remove files and directories, best-effort: one stuck file must not stop
+    the uploader, and the next pass simply tries again."""
+    import shutil
+    for p in paths:
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+            elif p.exists():
+                p.unlink()
+        except OSError:
+            pass
 
 
 def hold_reasons(record: dict) -> list[str]:

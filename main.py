@@ -84,7 +84,11 @@ def _maybe_run_digest(cfg: BrandProfile, source, upload: bool):
     empty day left in its week. Resolving a round against the whole feed would
     swallow the lot into one seven-day "jornada" mixing four competitions under
     one title. Each competition's round is delimited by its own fixtures.
+
+    A profile with youtube.digests off gets no recaps at all, only match reels.
     """
+    if not cfg.DIGESTS:
+        return
     from datetime import date, timedelta
 
     from core import competitions

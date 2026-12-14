@@ -19,6 +19,8 @@
   },
   "youtube": {
     "auto_upload": false,
-    "playlist_id": ""
+    "playlist_id": "",
+    "digests": false,
+    "keep_held_videos": false
   }
 }

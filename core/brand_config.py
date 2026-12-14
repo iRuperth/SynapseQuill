@@ -183,6 +183,20 @@ class BrandProfile:
             j.get("youtube", {}).get("auto_upload",
                                      self._env_get("AUTO_UPLOAD", "false"))
         ).lower() == "true"
+        # Round recaps ("digests"): one video per jornada on top of the match
+        # reels. On unless the profile turns them off, and then the scheduler
+        # builds none at all.
+        self.DIGESTS = str(
+            j.get("youtube", {}).get("digests", self._env_get("DIGESTS", "true"))
+        ).lower() == "true"
+        # Keep a video the guardrail held back on disk, so a human can review it
+        # and publish it with --publish-held? Off for a channel that keeps no
+        # videos locally: the uploader reports the hold and deletes the file, and
+        # publishing that match afterwards means generating it again.
+        self.KEEP_HELD_VIDEOS = str(
+            j.get("youtube", {}).get("keep_held_videos",
+                                     self._env_get("KEEP_HELD_VIDEOS", "true"))
+        ).lower() == "true"
         # Optional playlist every uploaded video is added to, e.g. Reels
         # Mundial 2026. Public, not a secret, so it lives in profile.json;
         # YOUTUBE_PLAYLIST_ID in .env still works as an override. The playlist
@@ -258,7 +272,9 @@ class BrandProfile:
             "style": {"visual_style": self.VISUAL_STYLE},
             "youtube": {"practice_mode": self.PRACTICE_MODE, "privacy": self.YOUTUBE_PRIVACY,
                         "auto_upload": self.AUTO_UPLOAD,
-                        "playlist_id": self.YOUTUBE_PLAYLIST_ID},
+                        "playlist_id": self.YOUTUBE_PLAYLIST_ID,
+                        "digests": self.DIGESTS,
+                        "keep_held_videos": self.KEEP_HELD_VIDEOS},
             "has_system_preamble": bool(self.system_preamble),
         }
 

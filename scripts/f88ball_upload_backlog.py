@@ -36,6 +36,7 @@ load_dotenv()
 from core.brand_config import BrandProfile  # noqa: E402
 from pipeline.upload_manager import (  # noqa: E402
     blocked_uploads,
+    discard_local_copies,
     pending_uploads,
     rejudge,
     revalidate_held,
@@ -198,23 +199,28 @@ def _report_held(cfg: BrandProfile, blocked: list, announce: bool) -> None:
                 pass
         return
 
+    # A profile that keeps no held videos deletes them right after this report
+    # (see discard_local_copies), so there is nothing left to review or release.
+    keep = cfg.KEEP_HELD_VIDEOS
     if fresh or not announce:
         print(f"[upload] {len(blocked)} rendered video(s) HELD BACK by a gate — "
-              f"not published, awaiting review:")
+              + ("not published, awaiting review:" if keep else
+                 "not published, and not kept (youtube.keep_held_videos is off):"))
         for cid, reasons in blocked:
             print(f"   {'!' if cid in fresh else ' '} {cid}")
             for reason in reasons:
                 print(f"       {reason}")
-        print("[upload] review, then publish with: uv run python "
-              "scripts/f88ball_upload_backlog.py --publish-held <id>")
+        if keep:
+            print("[upload] review, then publish with: uv run python "
+                  "scripts/f88ball_upload_backlog.py --publish-held <id>")
     else:
         print(f"[upload] {len(blocked)} video(s) still held back "
               f"({', '.join(sorted(current))}) — awaiting review")
 
     if fresh and announce:
         _notify("F88tball — video sin publicar",
-                f"{len(fresh)} vídeo(s) retenidos por el guardrail: "
-                f"{', '.join(sorted(fresh))}")
+                f"{len(fresh)} vídeo(s) retenidos por el guardrail"
+                f"{'' if keep else ' y borrados'}: {', '.join(sorted(fresh))}")
     if announce and current != seen:
         try:
             seen_path.write_text(json.dumps(sorted(current)), encoding="utf-8")
@@ -353,6 +359,13 @@ def main() -> int:
     # purpose: it always shows the full detail, and never consumes that state.
     blocked = blocked_uploads(cfg)
     _report_held(cfg, blocked, announce=not args.dry_run)
+    # Nothing that will never be uploaded stays on disk: copies of videos
+    # already on YouTube, and held videos on a profile that keeps none. Done on
+    # every pass, before the early returns below, and after the report above so
+    # a hold is always announced before its file goes.
+    if not args.dry_run:
+        for cid, why in discard_local_copies(cfg):
+            print(f"[upload] deleted the local copy of {cid} ({why})")
 
     dates = _match_dates(cfg, pending)
     todo = sorted(pending, key=lambda c: _sort_key(cfg, c, dates))
