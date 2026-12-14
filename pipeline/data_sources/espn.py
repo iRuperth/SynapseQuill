@@ -49,6 +49,20 @@ _CARD_REASON_RE = re.compile(
     r"\s+for\s+(.+?)\s*\.?\s*$", re.IGNORECASE)
 
 
+def _minute(clock: dict | None, default: str) -> str:
+    """An event's minute as '23' or '45+2'.
+
+    ESPN writes stoppage time with an apostrophe on BOTH parts ("45'+2'"), so
+    stripping only the trailing one left "45'+2" behind — which no minute parser
+    reads, so every stoppage-time event sorted after the 90th minute: a goal in
+    first-half added time was handed to the narrator, and to the comeback check,
+    as the last thing that happened in the match. Dropping every apostrophe gives
+    the same shape API-Football already uses.
+    """
+    value = str((clock or {}).get("displayValue", default) or default)
+    return value.replace("'", "").strip() or default
+
+
 def _round_slug(season_name: str | None) -> str:
     """Knockout stage from the summary endpoint's season name.
 
@@ -329,7 +343,7 @@ class EspnSource(FootballDataSource):
         victims = _card_victims(summary)
         for ke in summary.get("keyEvents", []):
             ttype = (ke.get("type") or {}).get("text", "")
-            minute = str((ke.get("clock") or {}).get("displayValue", "?")).rstrip("'")
+            minute = _minute(ke.get("clock"), "?")
             team = (ke.get("team") or {}).get("displayName", "")
             parts = ke.get("participants") or [{}]
             player = (parts[0].get("athlete") or {}).get("displayName", "Unknown")
@@ -407,7 +421,7 @@ def _key_notes(summary: dict, limit: int = 6) -> list[str]:
         text = (c.get("text") or "").strip()
         if not text or not _NOTE_RE.search(text):
             continue
-        minute = str((c.get("time") or {}).get("displayValue", "")).rstrip("'")
+        minute = _minute(c.get("time"), "")
         notes.append(f"{minute} · {text}" if minute else text)
         if len(notes) >= limit:
             break

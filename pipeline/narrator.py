@@ -99,9 +99,11 @@ def _scoreline_es(scoreline: str) -> str:
 
 
 def _goal_min(s) -> int:
-    """Parse a goal minute like '23' or '90+4' to an int for ordering."""
+    """Parse a goal minute like '23' or '90+4' to an int for ordering. Records
+    saved before espn._minute existed still carry ESPN's "45'+2", so the
+    apostrophes are dropped here too rather than sorting that event last."""
     try:
-        return int(str(s).split("+")[0])
+        return int(str(s).replace("'", "").split("+")[0])
     except (ValueError, TypeError):
         return 999
 

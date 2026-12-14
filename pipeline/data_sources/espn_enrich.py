@@ -27,6 +27,7 @@ from .espn import (
     _card_victims,
     _goal_kind,
     _key_notes,
+    _minute,
     _team_stats,
     _with_victim,
     merge_second_yellow,
@@ -79,7 +80,7 @@ def _detail_from_summary(slug: str, event_id: str) -> dict:
     for ke in data.get("keyEvents", []):
         ttype = (ke.get("type") or {}).get("text", "")
         team = (ke.get("team") or {}).get("displayName", "")
-        minute = str((ke.get("clock") or {}).get("displayValue", "?")).rstrip("'")
+        minute = _minute(ke.get("clock"), "?")
         parts = ke.get("participants") or [{}]
         player = (parts[0].get("athlete") or {}).get("displayName", "Unknown")
         if ke.get("scoringPlay") or ttype == "Goal":
