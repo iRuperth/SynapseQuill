@@ -129,12 +129,15 @@ class RoninDigitalSource(FootballDataSource):
         day = start[:10]
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
             return None           # without a date it can be neither polled nor grouped
+        home_goals = away_goals = home_pens = away_pens = None
+        if finished:
+            home_goals, away_goals, home_pens, away_pens = _scores(obj)
         return Match(
             fixture_id=str(obj.get("id") or "").strip(),
             status="FT" if finished else "NS",
             home=home, away=away,
-            home_goals=_int(obj.get("homeScore")) if finished else None,
-            away_goals=_int(obj.get("awayScore")) if finished else None,
+            home_goals=home_goals, away_goals=away_goals,
+            home_pens=home_pens, away_pens=away_pens,
             home_logo=(obj.get("homeLogo") or "").strip(),
             away_logo=(obj.get("awayLogo") or "").strip(),
             competition=(obj.get("competition") or "").strip(),
@@ -164,6 +167,24 @@ class RoninDigitalSource(FootballDataSource):
             if str(m.fixture_id) == wanted:
                 return m
         raise LookupError(f"{self.name}: no fixture '{wanted}'")
+
+
+# A tie settled on penalties arrives with the shoot-out folded into BOTH score
+# fields, split where the site prints its dash: "2 (3" and "5) 2" is 2 (3-5) 2.
+# Read as plain numbers they are neither, so Rōnin's 2-2 Copa de Catalunya exit
+# against CP San Cristóbal (3-5 on penalties, 4 November) came through with no
+# score at all — and was narrated, and judged, as a goalless draw.
+_SHOOTOUT_HOME = re.compile(r"^\s*(\d+)\s*\(\s*(\d+)\s*$")
+_SHOOTOUT_AWAY = re.compile(r"^\s*(\d+)\s*\)\s*(\d+)\s*$")
+
+
+def _scores(obj: dict) -> tuple:
+    """(home, away, home_pens, away_pens) as the site reports a finished match."""
+    home, away = str(obj.get("homeScore") or ""), str(obj.get("awayScore") or "")
+    h, a = _SHOOTOUT_HOME.match(home), _SHOOTOUT_AWAY.match(away)
+    if h and a:
+        return int(h.group(1)), int(a.group(2)), int(h.group(2)), int(a.group(1))
+    return _int(home), _int(away), None, None
 
 
 def _int(value) -> int | None:
