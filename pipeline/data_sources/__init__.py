@@ -79,6 +79,16 @@ class _LegConfig:
         return self._cfg.get_secret(key, default)
 
 
+def _filmed_in(cfg, leg_key: str):
+    """Whether a fixture id of this leg already has a content record on disk —
+    the evidence the scheduler seeds its processed-set from, under the same
+    "match_<leg>-<id>.json" name. None when the profile has no content dir."""
+    content = getattr(cfg, "CONTENT_DIR", None)
+    if content is None:
+        return None
+    return lambda fixture_id: (content / f"match_{leg_key}-{fixture_id}.json").exists()
+
+
 def get_data_source(cfg):
     """Return the configured data source for a BrandProfile."""
     name = (getattr(cfg, "DATA_PROVIDER", None)
@@ -108,7 +118,8 @@ def get_data_source(cfg):
                     raise ValueError(f"Unknown fallback provider '{backup_name}' "
                                      f"in competition leg '{spec.get('key')}'.")
                 from .fallback import FallbackSource
-                source = FallbackSource(source, backup_cls(_LegConfig(cfg, spec)))
+                source = FallbackSource(source, backup_cls(_LegConfig(cfg, spec)),
+                                        filmed=_filmed_in(cfg, spec["key"]))
             # "teams" (a list) is the general form; "team" (a single club) is
             # kept because a one-club leg reads better that way in the preset.
             legs.append(Leg(spec["key"], source,

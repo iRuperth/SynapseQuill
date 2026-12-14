@@ -6,29 +6,67 @@ its robots.txt says `Disallow: /api/`, so its JSON API is off limits to an
 automated poller. This source therefore reads the club's public supporters site
 (roninfc.fans), which republishes the federation's own match report — the
 "acta" — and whose robots.txt allows automated access (`User-Agent: * / Allow: /`,
-only /private/ disallowed, sitemap published). Verified 17 Aug 2026.
+only /private/ disallowed, sitemap published). Verified 17 Aug 2026, and again
+on 11 Oct 2026 after the site was rebuilt.
 
 WHAT IT YIELDS: much more than a scoreline. The acta is the official record, so
 a Tercera Catalana video gets the same factual richness as a LaLiga one:
-    · goals with minute AND scorer          "10' 1-0 JIMENEZ MOYA, DIEGO"
-    · cards with minute and colour          "LOUAH MHAND YAMNA, NADIR (14') Amarilla"
-    · kickoff datetime, venue, referee, line-ups
-What it does NOT have is possession/shot statistics, a goal description, or crest
-artwork — so the narration stays factual but leaner, and the scoreboard draws no
-crest (there is no logo URL to fetch).
+    · goals with minute, scorer and side      "36'  PLANAS ANTOLINEZ, CARLES  Gol"
+    · own goals, credited to the side that gained them
+    · cards with minute and colour            "55'  GOMEZ PEREIRA, GERARD  Amarilla"
+    · kickoff, venue and both crests (the federation's own escut images)
+What it does NOT have is possession/shot statistics or a goal description, so
+the narration stays factual but leaner. Nor does it list cup ties: the results
+page covers the league only, so a Copa Catalunya match reaches the channel
+through the backup source (ronin_digital.py) with its score alone.
 
-TWO-STEP FETCH, mirroring the ESPN source so polling stays cheap:
-    listing page  -> every match with date + score      (one request per poll)
-    acta page     -> goals and cards for ONE match      (only when it finishes)
+THE SITE WAS REBUILT, AND NOTHING SAID SO. The first version of this module read
+acta links shaped "/resultados/partidos/acta/<season>/<sport>/<competition>/…"
+out of the results page's markup. The 2026/27 links are "/competicio/acta/<n>",
+the regex matched nothing, and an empty list is indistinguishable from "no
+matches this month" — so fallback.FallbackSource handed the whole season to the
+backup, and every Rōnin video from September on narrated a bare scoreline while
+the acta with every scorer sat one click away. A page that no longer carries the
+data read here now RAISES (LayoutChanged), so the fallback logs it on every poll.
 
-Fixture ids are the acta path with "/" replaced by "_", which is stable,
-reversible (so `fixture()` can rebuild the URL without any lookup table) and
-safe as a filename.
+HOW IT IS READ:
+    listing    /resultados/partidos?temporada=<season>&mes=<YYYY-MM>
+               One month per request. The page embeds that month's games as JSON
+               in its React Server Component payload (`initialMonthGames`):
+               names, score, kickoff, venue, crests and the acta link. They are
+               decoded with a JSON parser rather than scraped from the markup.
+               Asked for a month with no games, the site quietly serves another
+               month instead, so the month it reports back is checked.
+    acta       /resultados/partidos/<slug from the listing>
+               Goals and cards, read from the "Cronología": one row per event,
+               laid out [home column | minute | away column]. The column is the
+               only thing that says whose event it is — the row names no club —
+               and for an own goal it is the side CREDITED with the goal, not the
+               scorer's own. Both were checked against all 27 league actas of
+               2025/26: counting goals by column reproduces every final score.
+    standings  /resultados/clasificacion
+               The league's name ("3ª Catalana"), which the 2026/27 acta links no
+               longer carry the way "…/tercera-catalana/…" did.
+
+WAITING FOR THE ACTA: the site syncs results and match reports separately, so a
+score can be listed before its acta has the goals. A listed result is therefore
+only reported finished once its acta accounts for every goal or is marked
+closed; filmed earlier, it would narrate the bare scoreline this source exists
+to avoid. The wait is capped at _ACTA_GRACE after kickoff, so an acta that never
+fills in still gets its video while the scheduler's two-day window can see it.
+
+Fixture ids are the acta slug with "/" replaced by "_" ("competicio_acta_4116936"),
+which is stable, reversible (so `fixture()` can rebuild the URL without any
+lookup table) and safe as a filename.
 """
 
+import json
 import re
 import unicodedata
 from datetime import date as _date
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -39,7 +77,7 @@ from .base import FootballDataSource
 
 _BASE = "https://www.roninfc.fans"
 _LISTING = "/resultados/partidos"
-_ACTA_PREFIX = "/resultados/partidos/acta/"
+_STANDINGS = "/resultados/clasificacion"
 
 # Identify ourselves honestly rather than impersonating a browser, and keep the
 # poll gentle: this is a small community site, not a CDN-backed API.
@@ -47,16 +85,40 @@ _HEADERS = {"User-Agent": "F88tball/1.0 (football highlight generator; contact v
 _TIMEOUT = 30
 
 # The listing is cheap and changes only on matchday; the acta of a finished game
-# never changes at all.
+# never changes once it is closed; the division changes once a season at most.
 _LIST_TTL = 15 * 60          # 15 min
 _ACTA_TTL = 30 * 24 * 3600   # a closed acta is final
+_LEAGUE_TTL = 24 * 3600
+
+# How long after kickoff a listed result waits for its acta. Twelve hours keeps
+# even a late-evening kickoff inside the scheduler's yesterday-and-today window,
+# so a report that never fills in costs the goals, never the video.
+_ACTA_GRACE = timedelta(hours=12)
+
+# A listed result whose acta does not have the goals yet. Deliberately NOT a
+# finished status, so the scheduler keeps polling instead of filming it.
+_AWAITING_ACTA = "AWAITING_ACTA"
+
+# How far back `latest_finished` walks, one month per request: far enough to
+# reach the last round before the summer break.
+_LOOKBACK_MONTHS = 6
+
+# Kickoffs are listed in UTC; the calendar day a match belongs to is the club's
+# own. The backup source dates matches in local time, and FallbackSource pairs
+# the two by day, so a late kickoff must not land on the next UTC day here.
+_LOCAL = ZoneInfo("Europe/Madrid")
+
+# The acta's state badge. A closed acta is the referee's final word.
+_CLOSED = re.compile(r">\s*Acta\s+(?:cerrada|tancada)\s*<", re.I)
 
 
-def _text(fragment: str) -> str:
-    """Visible text of an HTML fragment, whitespace-collapsed."""
-    import html as _html
-    f = re.sub(r"<(script|style|svg)[^>]*>.*?</\1>", " ", fragment, flags=re.S | re.I)
-    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", f))).strip()
+class LayoutChanged(RuntimeError):
+    """The page no longer carries what this module reads. Raised instead of
+    returning nothing — see the module docstring for what the silence cost."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _fold(s: str) -> str:
@@ -64,49 +126,246 @@ def _fold(s: str) -> str:
                    if not unicodedata.combining(c)).strip()
 
 
-def path_to_id(acta_path: str) -> str:
-    """'/resultados/partidos/acta/2526/.../away' -> '2526_..._away'."""
-    return acta_path.removeprefix(_ACTA_PREFIX).strip("/").replace("/", "_")
+def _int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def slug_to_id(slug: str) -> str:
+    """'/competicio/acta/4116936' -> 'competicio_acta_4116936'."""
+    return slug.strip("/").replace("/", "_")
 
 
 def id_to_path(fixture_id) -> str:
-    """Inverse of path_to_id, so a stored id can be re-fetched with no state."""
-    return _ACTA_PREFIX + str(fixture_id).replace("_", "/")
+    """Inverse of slug_to_id, so a stored id can be re-fetched with no state."""
+    return f"{_LISTING}/{str(fixture_id).replace('_', '/')}"
 
 
-def _competition_from_path(acta_path: str) -> str:
-    """'.../2526/futbol-11/tercera-catalana/grup-7/...' -> 'Tercera Catalana'.
+# ── reading the page ────────────────────────────────────────────────────────
+def _rsc_payload(doc: str) -> str:
+    """The page's React Server Component payload, decoded into one string.
 
-    The competition is read from the URL rather than scraped from the page, so
-    the club moving up a division (or playing a cup tie) is picked up with no
-    code change — and the name lands in Match.competition, which is what
-    core/competitions.py matches its presets against for hashtags and titles.
-
-    Friendlies use a shorter, different shape — '.../2526/amistosos/2', where
-    the last segment is just a counter — so a positional read would name the
-    competition "2". Those are detected and named properly instead.
+    Next.js streams it as `self.__next_f.push([1,"…"])` chunks, each one a
+    JavaScript string literal; decoded, they hold the JSON props the page was
+    rendered from. A chunk that will not decode is skipped, not fatal.
     """
-    parts = acta_path.removeprefix(_ACTA_PREFIX).strip("/").split("/")
-    # Competition shape: [season, sport, competition, group, cat, home, cat, away]
-    # Friendly shape:    [season, "amistosos", n]
-    if len(parts) >= 2 and parts[1].startswith("amistos"):
-        return "Amistoso"
-    if len(parts) >= 3 and not parts[2].isdigit():
-        return parts[2].replace("-", " ").title()
-    return ""
+    out = []
+    for chunk in re.findall(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)</script>', doc, re.S):
+        try:
+            out.append(json.loads(f'"{chunk}"'))
+        except json.JSONDecodeError:
+            continue
+    return "".join(out)
 
 
-def _ddmmyy(s: str) -> str:
-    """'10/05/26' -> '2026-05-10'. Returns '' when it doesn't match."""
-    m = re.match(r"(\d{2})/(\d{2})/(\d{2})$", s.strip())
+def _prop(payload: str, key: str):
+    """The JSON value of the first `"key":` in the payload, or None."""
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*', payload)
     if not m:
-        return ""
-    d, mo, y = m.groups()
-    return f"20{y}-{mo}-{d}"
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(payload, m.end())
+    except json.JSONDecodeError:
+        return None
+    return value
 
 
+# Elements that never have a closing tag, and ones whose content is not text.
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+         "meta", "source", "track", "wbr"}
+_NOT_TEXT = {"script", "style", "svg", "template"}
+
+
+class _El:
+    """One element of a parsed page: just enough tree to walk the acta."""
+
+    __slots__ = ("tag", "parent", "children")
+
+    def __init__(self, tag: str, parent: "_El | None"):
+        self.tag, self.parent, self.children = tag, parent, []
+
+    def elements(self) -> list["_El"]:
+        return [c for c in self.children if isinstance(c, _El)]
+
+    def iter(self):
+        for c in self.elements():
+            yield c
+            yield from c.iter()
+
+    def strings(self) -> list[str]:
+        """Each non-blank run of visible text below this element, in order."""
+        out = []
+        for c in self.children:
+            if isinstance(c, _El):
+                if c.tag not in _NOT_TEXT:
+                    out += c.strings()
+            elif c.strip():
+                out.append(re.sub(r"\s+", " ", c).strip())
+        return out
+
+    def text(self) -> str:
+        return " ".join(self.strings())
+
+
+class _TreeBuilder(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = self.cur = _El("#document", None)
+
+    def handle_starttag(self, tag, attrs):
+        el = _El(tag, self.cur)
+        self.cur.children.append(el)
+        if tag not in _VOID:
+            self.cur = el
+
+    def handle_startendtag(self, tag, attrs):
+        self.cur.children.append(_El(tag, self.cur))
+
+    def handle_endtag(self, tag):
+        # Close back to the matching open element; a stray end tag is ignored.
+        el = self.cur
+        while el is not None and el.tag != tag:
+            el = el.parent
+        if el is not None and el.parent is not None:
+            self.cur = el.parent
+
+    def handle_data(self, data):
+        self.cur.children.append(data)
+
+
+def _parse_html(doc: str) -> _El:
+    builder = _TreeBuilder()
+    builder.feed(doc)
+    builder.close()
+    return builder.root
+
+
+def _event(label: str) -> tuple[str, str, bool] | None:
+    """What an acta event label means: ('goal', kind, False) or
+    ('card', colour, second_yellow); None for anything else.
+
+    The labels seen across every acta of 2025/26 and 2026/27 are "Gol", "Gol en
+    propia", "Amarilla" and "Roja". The rest are the federation's other
+    spellings (Catalan, penalties, a double booking), matched so that the day
+    one of them first appears it is narrated rather than dropped. A goal label
+    must be a WORD "gol", so a surname that merely starts with it is not one.
+    """
+    f = _fold(label)
+    if f == "autogol" or re.match(r"gol\b", f):
+        if "propia" in f or "auto" in f:
+            return ("goal", "Own Goal", False)
+        if "penal" in f:
+            return ("goal", "Penalty", False)
+        return ("goal", "Normal Goal", False)
+    if "doble" in f or f in ("segunda amarilla", "segona groga"):
+        return ("card", "Red", True)
+    if f in ("amarilla", "groga"):
+        return ("card", "Yellow", False)
+    if f in ("roja", "vermella"):
+        return ("card", "Red", False)
+    return None
+
+
+class _Acta:
+    """What one acta page says: its header, and every goal and card by side."""
+
+    def __init__(self):
+        self.home = self.away = ""
+        self.home_goals: int | None = None
+        self.away_goals: int | None = None
+        self.date = self.kickoff = ""
+        self.closed = False
+        # False when the page has no "Cronología" at all — a layout change, as
+        # opposed to a match with nothing to report, which still has one.
+        self.has_timeline = False
+        # (side, minute, raw name, label), side being "home" or "away".
+        self.events: list[tuple[str, str, str, str]] = []
+
+    @classmethod
+    def parse(cls, doc: str) -> "_Acta":
+        acta = cls()
+        acta.closed = bool(_CLOSED.search(doc))
+        root = _parse_html(doc)
+
+        # "Acta: <HOME> 0-5 <AWAY> | …", or "<HOME> vs <AWAY>" before kickoff.
+        title = next((e.text() for e in root.iter() if e.tag == "title"), "")
+        title = re.sub(r"^\s*Acta:\s*", "", title.split(" | ")[0])
+        played = re.match(r"(.+?)\s+(\d{1,2})\s*-\s*(\d{1,2})\s+(.+)$", title)
+        if played:
+            acta.home, acta.away = played.group(1), played.group(4)
+            acta.home_goals, acta.away_goals = int(played.group(2)), int(played.group(3))
+        else:
+            fixture = re.match(r"(.+?)\s+vs\.?\s+(.+)$", title, re.I)
+            if fixture:
+                acta.home, acta.away = fixture.group(1), fixture.group(2)
+
+        # The header prints the local kickoff: "10/10/2026 18:00" (2026/27) or
+        # "16-05-2026 20:00" (2025/26).
+        when = re.search(r"\b(\d{2})[/-](\d{2})[/-](\d{4})\s+(\d{2}):(\d{2})\b", root.text())
+        if when:
+            d, mo, y, h, mi = map(int, when.groups())
+            local = datetime(y, mo, d, h, mi, tzinfo=_LOCAL)
+            acta.date = local.date().isoformat()
+            acta.kickoff = local.astimezone(timezone.utc).isoformat()
+
+        head = next((e for e in root.iter()
+                     if e.tag == "h3" and _fold(e.text()) == "cronologia"), None)
+        timeline = next((e for e in head.parent.iter() if e.tag == "ol"), None) if head else None
+        acta.has_timeline = timeline is not None
+        for row in (timeline.elements() if timeline else []):
+            cells = [c for c in row.elements() if c.tag == "div"]
+            if row.tag != "li" or len(cells) != 3:
+                continue
+            minute = re.sub(r"[^\d+]", "", cells[1].text())
+            for side, cell in (("home", cells[0]), ("away", cells[2])):
+                pieces = cell.strings()
+                # The label follows the name in both columns; searching from
+                # the end means a name is never mistaken for one.
+                at = next((i for i in range(len(pieces) - 1, -1, -1)
+                           if _event(pieces[i])), None)
+                if at is None:
+                    continue
+                name = " ".join(pieces[:at] + pieces[at + 1:])
+                acta.events.append((side, minute, name, pieces[at]))
+        return acta
+
+    # ------------------------------------------------------------------
+    def goal_count(self) -> tuple[int, int]:
+        sides = [side for side, _m, _n, label in self.events
+                 if (_event(label) or ("",))[0] == "goal"]
+        return sides.count("home"), sides.count("away")
+
+    def accounts_for(self, match: Match) -> bool:
+        """True when this acta is the whole record of the listed result."""
+        return self.closed or self.goal_count() == (match.home_goals, match.away_goals)
+
+    def goals(self, match: Match) -> list[Goal]:
+        out = []
+        for side, minute, name, label in self.events:
+            kind, value, _second = _event(label)
+            if kind == "goal":
+                out.append(Goal(player=_name(name), minute=minute, kind=value,
+                                team=match.home if side == "home" else match.away))
+        return out
+
+    def cards(self, match: Match) -> list[Card]:
+        out = []
+        for side, minute, name, label in self.events:
+            kind, colour, second = _event(label)
+            # A booking with no name is the bench's (the acta prints the staff
+            # member's role, not a player); there is nobody to attribute it to.
+            if kind == "card" and name:
+                out.append(Card(player=_name(name), minute=minute, color=colour,
+                                second_yellow=second,
+                                team=match.home if side == "home" else match.away))
+        return out
+
+
+# ── the source ──────────────────────────────────────────────────────────────
 class FcfSource(FootballDataSource):
-    """Rōnin FC's fixtures and results, from the federation acta."""
+    """Rōnin FC's league fixtures and results, from the federation acta."""
 
     name = "fcf"
 
@@ -116,10 +375,16 @@ class FcfSource(FootballDataSource):
         # The club this feed is about. Only used to label things; the site is
         # already a single-club feed, and multi.py applies the real filter.
         self.team = getattr(cfg, "FCF_TEAM", "") or "Rōnin FC"
+        # Matches already reported as waiting for their acta, so the log says
+        # it once per match rather than once per poll.
+        self._waiting: set[str] = set()
 
     # ------------------------------------------------------------------
+    def _key(self, path: str) -> tuple:
+        return ("fcf", self.base, path)
+
     def _get(self, path: str, ttl: float) -> str:
-        key = ("fcf", self.base, path)
+        key = self._key(path)
         cached = cache.get(key, max_age=ttl)
         if cached is not None:
             return cached
@@ -132,99 +397,144 @@ class FcfSource(FootballDataSource):
         cache.put(key, r.text)
         return r.text
 
+    def _acta_doc(self, path: str) -> str:
+        """A closed acta is final and served from cache for a month. An open one
+        is re-read as often as the listing, or a report fetched before it filled
+        in would stand in for the finished one for weeks."""
+        cached = cache.get(self._key(path), max_age=_ACTA_TTL)
+        if cached is not None and _CLOSED.search(cached):
+            return cached
+        return self._get(path, _LIST_TTL)
+
     # ------------------------------------------------------------------
-    def _listing_matches(self) -> list[Match]:
-        """Every match on the results page: date, teams, score. No goals — those
-        cost one request each and are only fetched by `fixture()`."""
-        html_doc = self._get(_LISTING, _LIST_TTL)
-        # The page renders the same fixture in two layouts: a wide "last match"
-        # hero card and the compact result rows. Keep the BEST parse per fixture
-        # rather than the first one seen — the hero card puts everything in a
-        # single text blob, so its names are the shakier of the two.
-        best: dict[str, tuple[int, Match]] = {}
-        # Each match is one <a> pointing at its acta. Non-greedy to the closing
-        # tag: these anchors are leaves, they never nest another <a>.
-        for m in re.finditer(r'<a[^>]+href="(' + re.escape(_ACTA_PREFIX) +
-                             r'[^"]+)"[^>]*>(.*?)</a>', html_doc, re.S):
-            path, inner = m.group(1), m.group(2)
-            parsed = self._from_listing_anchor(path, inner)
-            if not parsed:
-                continue
-            rank, match = parsed
-            if path not in best or rank > best[path][0]:
-                best[path] = (rank, match)
-        out = [match for _, match in best.values()]
-        out.sort(key=lambda x: (x.date or "", str(x.fixture_id)))
-        return out
+    def _league(self) -> str:
+        """The league's name as the standings page heads it ("3ª Catalana").
 
-    def _from_listing_anchor(self, path: str, inner: str) -> tuple[int, Match] | None:
-        """Parse one fixture anchor. Returns (confidence, Match): 2 when the team
-        names came from their own cells, 1 from the text blob, 0 from URL slugs."""
-        text = _text(inner)
-        day = ""
-        dm = re.search(r"\b(\d{2}/\d{2}/\d{2})\b", text)
-        if dm:
-            day = _ddmmyy(dm.group(1))
-        score = re.search(r"\b(\d{1,2})\s*-\s*(\d{1,2})\b", text)
+        It names a video's competition, so its hashtags and title. Losing it
+        costs those, not the video, so a failure here is logged and survived.
+        """
+        try:
+            text = _parse_html(self._get(_STANDINGS, _LEAGUE_TTL)).text()
+        except requests.RequestException as e:
+            print(f"[fcf] could not read the league name ({e}) — left blank")
+            return ""
+        m = re.search(r"\bLiga\s+(.{2,40}?)\s+Clasificaci[oó]n\b", text)
+        if not m:
+            print(f"[fcf] WARNING: no league name on {_STANDINGS} — left blank")
+            return ""
+        return m.group(1).strip()
 
-        # Best: each team in its own <p>, with the "vs" separator dropped. Read
-        # from the markup, not the URL slug, so the accents and punctuation are
-        # the ones the acta itself uses ("Pª REC.SAN FELIU", not "pa-recsan-...").
-        cells = [_text(c) for c in re.findall(r"<p[^>]*>(.*?)</p>", inner, re.S)]
-        names = [c for c in cells if c and _fold(c) != "vs"]
-        rank = 2
-        if len(names) < 2:
-            names, rank = self._names_from_text(text, score), 1
-        if len(names) < 2:
-            # Last resort: the URL slugs. Uglier, but a layout change degrades
-            # to a usable name instead of silently dropping the match.
-            parts = path.removeprefix(_ACTA_PREFIX).strip("/").split("/")
-            if len(parts) >= 8:
-                names = [parts[5].replace("-", " ").upper(),
-                         parts[7].replace("-", " ").upper()]
-                rank = 0
-            else:
-                return None
-        return rank, Match(
-            fixture_id=path_to_id(path),
-            # A score on the results page means the game is played; without one
-            # it is a scheduled fixture.
-            status="FT" if score else "NS",
-            home=_club(names[0]), away=_club(names[1]),
-            home_goals=int(score.group(1)) if score else None,
-            away_goals=int(score.group(2)) if score else None,
-            competition=_competition_from_path(path),
-            date=day,
+    def _competition(self, slug: str) -> str:
+        """The competition a match belongs to, from its acta slug.
+
+        2025/26 slugs spell it out ("/acta/2526/futbol-11/quarta-catalana/…")
+        and are read positionally; friendlies are "/acta/2526/amistosos/<n>",
+        where the last segment is just a counter. 2026/27 league slugs are
+        "/competicio/acta/<n>" and carry no name at all, so it comes from the
+        standings page — which is why a club moving up a division is still
+        picked up with no code change.
+        """
+        parts = slug.strip("/").split("/")
+        if any(p.startswith("amistos") for p in parts[:3]):
+            return "Amistoso"
+        if parts[0] == "acta" and len(parts) >= 4 and not parts[3].isdigit():
+            return parts[3].replace("-", " ").title()
+        if parts[0] == "competicio":
+            return self._league()
+        return ""
+
+    def _from_game(self, game: dict) -> Match | None:
+        """One `initialMonthGames` entry as a Match. No goals: those cost one
+        request each and are only fetched by `fixture()`."""
+        slug = (game.get("slug") or "").strip()
+        home = (game.get("local_name") or "").strip()
+        away = (game.get("away_name") or "").strip()
+        if not slug or not home or not away:
+            return None
+        day = kickoff = ""
+        try:
+            start = datetime.fromisoformat(game.get("datetime") or "")
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            day = start.astimezone(_LOCAL).date().isoformat()
+            kickoff = start.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            pass
+        hg, ag = _int(game.get("local_goals")), _int(game.get("away_goals"))
+        finished = game.get("status") == "finished" and hg is not None and ag is not None
+        return Match(
+            fixture_id=slug_to_id(slug),
+            status="FT" if finished else "NS",
+            home=_club(home), away=_club(away),
+            home_goals=hg if finished else None,
+            away_goals=ag if finished else None,
+            home_logo=(game.get("local_logo") or "").strip(),
+            away_logo=(game.get("away_logo") or "").strip(),
+            venue=(game.get("stadium") or "").strip(),
+            competition=self._competition(slug),
+            date=day, kickoff=kickoff,
         )
 
-    @staticmethod
-    def _names_from_text(text: str, score) -> list[str]:
-        """Pull both teams out of the hero card's single text blob:
-        "16/05/26 · 20:00 <HOME> 5 - 2 <AWAY> CAMP DE FUTBOL MPAL. DEL 25 ...".
-
-        The score splits the two sides; the trailing venue is then cut off the
-        away name, which is the only ambiguous part of the line.
-        """
-        if not score:
-            return []
-        head = text[:score.start()]
-        tail = text[score.end():]
-        # Drop the leading "DD/MM/YY" and an optional "· HH:MM".
-        home = re.sub(r"^\s*\d{2}/\d{2}/\d{2}\s*(?:·\s*\d{2}:\d{2})?\s*", "", head)
-        # The venue always follows the away team and always starts with one of
-        # these words, so it is cut at the first of them.
-        away = re.split(r"\s+(?=CAMP\b|CAMPO\b|ESTADI\b|ESTADIO\b|MUNICIPAL\b|C\.E\.M\.)",
-                        tail.strip(), maxsplit=1)[0]
-        home, away = home.strip(" -·"), away.strip(" -·")
-        return [home, away] if home and away else []
+    def _month(self, month: str) -> list[Match]:
+        """Every listed match of one calendar month ("2026-10")."""
+        year, mon = int(month[:4]), int(month[5:7])
+        # A season runs August to May and is named by the year it starts in.
+        season = year if mon >= 7 else year - 1
+        payload = _rsc_payload(self._get(f"{_LISTING}?temporada={season}&mes={month}",
+                                         _LIST_TTL))
+        games = _prop(payload, "initialMonthGames")
+        if not isinstance(games, list):
+            raise LayoutChanged(f"{self.name}: no match list on {_LISTING} — "
+                                f"the site's layout has changed")
+        if _prop(payload, "initialMonth") != month:
+            return []         # no games that month: the site served another one
+        return [m for m in map(self._from_game, games) if m is not None]
 
     # ------------------------------------------------------------------
+    def _acta_ready(self, match: Match) -> bool:
+        """True once the acta is the whole record of the listed result — or once
+        waiting any longer would cost the video itself."""
+        try:
+            acta = _Acta.parse(self._acta_doc(id_to_path(match.fixture_id)))
+            if acta.has_timeline and acta.accounts_for(match):
+                return True
+        except requests.RequestException:
+            pass
+        try:
+            start = datetime.fromisoformat(match.kickoff)
+        except ValueError:
+            return True               # no kickoff to wait from: do not wait
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if _now() >= start + _ACTA_GRACE:
+            print(f"[fcf] {match.scoreline}: acta still incomplete "
+                  f"{_ACTA_GRACE} after kickoff — filming it with what it has")
+            return True
+        if str(match.fixture_id) not in self._waiting:
+            self._waiting.add(str(match.fixture_id))
+            print(f"[fcf] {match.scoreline}: result listed, acta not complete "
+                  f"yet — waiting for it")
+        return False
+
     def fixtures_on(self, day: str | None = None) -> list[Match]:
         day = day or _date.today().isoformat()
-        return [m for m in self._listing_matches() if m.date == day]
+        out = []
+        for m in self._month(day[:7]):
+            if m.date != day:
+                continue
+            if m.is_finished and not self._acta_ready(m):
+                m.status = _AWAITING_ACTA
+            out.append(m)
+        return out
 
     def latest_finished(self, limit: int = 10) -> list[Match]:
-        done = [m for m in self._listing_matches() if m.is_finished]
+        done: list[Match] = []
+        month = _date.today().replace(day=1)
+        for _ in range(_LOOKBACK_MONTHS):
+            done += [m for m in self._month(month.strftime("%Y-%m")) if m.is_finished]
+            if len(done) >= limit:
+                break
+            month = (month - timedelta(days=1)).replace(day=1)
         done.sort(key=lambda m: (m.date or "", str(m.fixture_id)), reverse=True)
         return done[:limit]
 
@@ -232,102 +542,32 @@ class FcfSource(FootballDataSource):
     def fixture(self, fixture_id) -> Match:
         """One match with goals and cards, parsed from its acta."""
         path = id_to_path(fixture_id)
-        doc = self._get(path, _ACTA_TTL)
-        text = _text(doc)
+        acta = _Acta.parse(self._acta_doc(path))
 
-        home = away = ""
-        hg = ag = None
-        kickoff = ""
-        # The acta header reads "<HOME> <h> - <a> <DD-MM-YYYY> <HH:MM> <AWAY>".
-        head = re.search(
-            r"([A-ZÀ-ÿ0-9ª.,'’\-/ ]{3,60}?)\s+(\d{1,2})\s*-\s*(\d{1,2})\s+"
-            r"(\d{2})-(\d{2})-(\d{4})\s+(\d{2}:\d{2})\s+([A-ZÀ-ÿ0-9ª.,'’\-/ ]{3,60}?)\s+(?:Árbitro|Arbitro|Estadio|CAMP)",
-            text)
-        day = ""
-        if head:
-            home = _club(head.group(1))
-            hg, ag = int(head.group(2)), int(head.group(3))
-            day = f"{head.group(6)}-{head.group(5)}-{head.group(4)}"
-            kickoff = f"{day}T{head.group(7)}:00"
-            away = _club(head.group(8))
-
-        listed = next((m for m in self._listing_matches()
-                       if str(m.fixture_id) == str(fixture_id)), None)
-        if listed:
-            # The listing is the more reliable source for the names and the day;
-            # the acta regex only fills what the listing could not provide.
-            home = listed.home or home
-            away = listed.away or away
-            day = listed.date or day
-            if hg is None:
-                hg, ag = listed.home_goals, listed.away_goals
-
-        match = Match(
-            fixture_id=str(fixture_id),
-            status="FT" if hg is not None else "NS",
-            home=home, away=away, home_goals=hg, away_goals=ag,
-            competition=_competition_from_path(path),
-            date=day, kickoff=kickoff,
-            venue=self._venue(text),
-        )
-        match.goals = self._goals(text, match)
-        match.cards = self._cards(doc, match)
+        # The listing entry is the better record of names, crests and venue;
+        # the acta alone is enough to film the match if it cannot be had.
+        match = None
+        if acta.date:
+            try:
+                match = next((m for m in self._month(acta.date[:7])
+                              if str(m.fixture_id) == str(fixture_id)), None)
+            except (requests.RequestException, LayoutChanged):
+                match = None
+        if match is None:
+            match = Match(
+                fixture_id=str(fixture_id),
+                status="FT" if acta.home_goals is not None else "NS",
+                home=_club(acta.home), away=_club(acta.away),
+                home_goals=acta.home_goals, away_goals=acta.away_goals,
+                competition=self._competition(path.removeprefix(_LISTING)),
+                date=acta.date, kickoff=acta.kickoff,
+            )
+        if not acta.has_timeline:
+            print(f"[fcf] WARNING: {path} has no Cronología — the acta layout "
+                  f"has changed, so {match.scoreline} is narrated without its goals")
+        match.goals = acta.goals(match)
+        match.cards = acta.cards(match)
         return match
-
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _venue(text: str) -> str:
-        m = re.search(r"(CAMP DE FUTBOL[^,]{0,60}?)(?:\s+c/|\s+Goles|\s+Estadio|$)", text)
-        return m.group(1).strip() if m else ""
-
-    @staticmethod
-    def _goals(text: str, match: Match) -> list[Goal]:
-        """Parse the 'Goles' block: "10 ' 1 - 0 JIMENEZ MOYA, DIEGO".
-
-        The running score is what tells us WHICH side scored — the acta never
-        labels a goal with its team. Whichever half of the score went up is the
-        scoring team, so an own goal is still credited to the correct side of
-        the scoreboard (the narrator only ever restates what it is given).
-        """
-        block = re.search(r"\bGoles\b(.*?)(?:\bEstadio\b|$)", text)
-        if not block:
-            return []
-        goals: list[Goal] = []
-        prev_h = prev_a = 0
-        for m in re.finditer(
-                r"(\d{1,3})\s*'\s*(\d{1,2})\s*-\s*(\d{1,2})\s+"
-                r"([A-ZÀ-ÿ][A-ZÀ-ÿ'’.\- ]*(?:,\s*[A-ZÀ-ÿ][A-ZÀ-ÿ'’.\- ]*)?)",
-                block.group(1)):
-            minute, h, a, player = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
-            team = match.home if h > prev_h else match.away if a > prev_a else ""
-            prev_h, prev_a = h, a
-            goals.append(Goal(player=_name(player), team=team, minute=minute,
-                              kind="Normal Goal"))
-        return goals
-
-    @staticmethod
-    def _cards(doc: str, match: Match) -> list[Card]:
-        """Parse both teams' 'Tarjetas' blocks: "NAME ( 14 ') Amarilla".
-
-        Each team has its OWN Tarjetas block, in the same order the two squads
-        appear, so the block index is what assigns a card to a team — the line
-        itself carries no club name. Staff bookings are kept: they are on the
-        acta, and the narrator may mention them factually.
-        """
-        text = _text(doc)
-        cards: list[Card] = []
-        blocks = re.findall(r"\bTarjetas\b(.*?)(?:\bActa\b|\bTitulares\b|\bEstadio\b|$)",
-                            text)
-        # The acta prints the HOME squad first, then the away one.
-        for idx, block in enumerate(blocks[:2]):
-            team = match.home if idx == 0 else match.away
-            for m in re.finditer(
-                    r"-\s*([A-ZÀ-ÿ][A-ZÀ-ÿ'’.\- ]*(?:,\s*[A-ZÀ-ÿ][A-ZÀ-ÿ'’.\- ]*)?)"
-                    r"\s*\(\s*(\d{1,3})\s*'\s*\)\s*(Amarilla|Vermella|Roja)", block):
-                colour = "Yellow" if m.group(3).lower().startswith("amar") else "Red"
-                cards.append(Card(player=_name(m.group(1)), team=team,
-                                  minute=m.group(2), color=colour))
-        return cards
 
 
 # The federation register writes club names in caps, abbreviated, and often with
@@ -342,7 +582,12 @@ _CLUB_FIXED = {
 
 # Club-type abbreviations that trail after a comma and belong in FRONT.
 _CLUB_TYPES = {"c.e.", "u.e.", "f.c.", "c.f.", "a.e.", "c.d.", "u.d.", "a.d.",
-               "c.p.", "e.f.", "s.d.", "ce", "ue", "fc", "cf", "ae", "cd", "ud"}
+               "c.p.", "e.f.", "s.d.", "ce", "ue", "fc", "cf", "ae", "cd", "ud",
+               # Seen trailing 2026/27 rivals: "CAN RULL ROMULO TRONCHONI, CFU A",
+               # "ESCOLA DE FUTBOL VILADECAVALLS, C. A".
+               "cfu", "c."}
+
+_CLUB_TYPES_UPPER = {t.upper() for t in _CLUB_TYPES}
 
 _PARTICLES = {"de", "la", "del", "los", "las", "y", "i", "el", "d'", "dels"}
 
@@ -394,11 +639,13 @@ def _club(raw: str) -> str:
 
     s = _expand(s)
     words = []
-    for i, w in enumerate(s.split()):
+    for w in s.split():
         low = w.lower()
         if low in _CLUB_TYPES or re.fullmatch(r"[A-Z]\.([A-Z]\.)+", w):
             words.append(w.upper())            # keep C.E. / U.E. as initials
-        elif i and low in _PARTICLES:
+        # A particle is lower-case only INSIDE the name: the first word after
+        # the club type opens it ("C.F. La Romanica", not "C.F. la Romanica").
+        elif words and words[-1] not in _CLUB_TYPES_UPPER and low in _PARTICLES:
             words.append(low)
         elif w.isdigit():
             words.append(w)

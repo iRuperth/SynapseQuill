@@ -38,7 +38,8 @@ class FallbackSource(FootballDataSource):
 
     name = "fallback"
 
-    def __init__(self, primary: FootballDataSource, backup: FootballDataSource):
+    def __init__(self, primary: FootballDataSource, backup: FootballDataSource,
+                 filmed=None):
         self.primary = primary
         self.backup = backup
         # Ids from the backup are namespaced with its provider name so `fixture()`
@@ -49,10 +50,18 @@ class FallbackSource(FootballDataSource):
         # Days already served by the backup. Once a match has been filmed from
         # the scoreline, the primary publishing its acta hours later must NOT
         # produce a SECOND video of the same game — the ids differ, so the
-        # scheduler's processed-set could not catch it on its own. Held in memory
-        # for the life of the poller, which is the whole window that matters:
-        # the scheduler only ever looks at yesterday and today.
+        # scheduler's processed-set could not catch it on its own.
         self._served_by_backup: set[str] = set()
+        # The set above is memory only, and memory is not enough: the
+        # scheduler's first pass after a restart sweeps a whole week, so a day
+        # the backup filmed before the restart would be handed to the primary
+        # and filmed again. `filmed(id)` says whether a backup-issued id (as
+        # tagged here) already has a video on disk — the same evidence the
+        # scheduler seeds its processed-set from — and such a day stays the
+        # backup's. PB Ramon Llorens 0-5 Rōnin FC was exactly that: filmed from
+        # the backup while the acta parser was broken, then listed by the
+        # repaired one under a different id.
+        self._filmed = filmed or (lambda fixture_id: False)
 
     # ------------------------------------------------------------------
     def _tagged(self, match: Match) -> Match:
@@ -66,7 +75,8 @@ class FallbackSource(FootballDataSource):
         "Cannot cover" is deliberately generous to the primary: a day it lists at
         all is its own, even if the fixture has not finished yet, because its
         acta is worth waiting a few hours for. The one exception is a day the
-        backup has ALREADY served — see `_served_by_backup`.
+        backup has ALREADY served, in this process or before a restart — see
+        `_served_by_backup` and `_filmed`.
         """
         known = {m.date for m in primary if m.date}
         out = list(primary)
@@ -74,7 +84,9 @@ class FallbackSource(FootballDataSource):
             if not m.date:
                 continue
             if m.date in known and m.date not in self._served_by_backup:
-                continue
+                if not self._filmed(f"{self._tag}{m.fixture_id}"):
+                    continue
+                self._served_by_backup.add(m.date)
             if m.is_finished:
                 self._served_by_backup.add(m.date)
             out.append(self._tagged(m))

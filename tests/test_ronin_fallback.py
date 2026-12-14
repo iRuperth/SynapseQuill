@@ -102,6 +102,26 @@ def test_a_day_already_served_by_the_backup_is_never_reclaimed():
     assert [str(m.fixture_id) for m in again] == ["ronindigital-match-1"]
 
 
+def test_a_day_the_backup_filmed_before_a_restart_is_not_reclaimed():
+    """The same duplicate across a restart. The in-memory record of served days
+    starts empty, the scheduler's first pass sweeps a whole week, and the acta
+    source lists a game the backup already filmed under another id — PB Ramon
+    Llorens 0-5 Rōnin FC, filmed from the backup while the acta parser was
+    broken. The video on disk is what says the day is taken."""
+    on_disk = {"ronindigital-match-1"}
+    feed = FallbackSource(_Fake("fcf", [_m("acta-9")]),
+                          _Fake("ronindigital", [_m("match-1")]),
+                          filmed=lambda fid: fid in on_disk)
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["ronindigital-match-1"]
+
+
+def test_a_backup_match_with_no_video_does_not_take_the_day():
+    feed = FallbackSource(_Fake("fcf", [_m("acta-9")]),
+                          _Fake("ronindigital", [_m("match-1")]),
+                          filmed=lambda fid: False)
+    assert [str(m.fixture_id) for m in feed.fixtures_on(DAY)] == ["acta-9"]
+
+
 def test_stepping_back_is_per_day_not_wholesale():
     """One day taken over by the backup must not hand it every other day too."""
     primary = _Fake("fcf", [_m("acta-7", day=OTHER)])
