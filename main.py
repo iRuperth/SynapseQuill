@@ -196,6 +196,34 @@ def _poll_days(catchup: bool) -> list:
             for i in range(_CATCHUP_DAYS, -1, -1)]
 
 
+# How many times one match may fail to generate before this process gives up on
+# it. A failure is usually a blip — one malformed LLM reply, one provider
+# timeout — and the next pass gets through; but a match that fails EVERY time
+# would otherwise hold up every match queued behind it, pass after pass.
+_MAX_ATTEMPTS = 3
+
+
+def _release(processed: set, found: list, attempts: dict) -> None:
+    """Hand a failed match, and every match queued behind it, back to the pool.
+
+    poll_finished marks each match processed the moment it hands it over, so a
+    raise in the middle of a pass left the failed match — and every one after it,
+    never even tried — counted as done for the rest of the process's life. That
+    is how Getafe 3-1 Sevilla lost its reel on 1 November to one malformed
+    metadata reply: no later pass looked at it, and only a restart's catch-up
+    sweep ever would.
+    """
+    failed, *behind = found
+    for m in behind:
+        processed.discard(m.fixture_id)
+    n = attempts[failed.fixture_id] = attempts.get(failed.fixture_id, 0) + 1
+    if n < _MAX_ATTEMPTS:
+        processed.discard(failed.fixture_id)
+    else:
+        print(f"[scheduler] giving up on {failed.scoreline} after {n} failed "
+              f"attempts — the catch-up sweep on the next start will try again")
+
+
 def cmd_scheduler(cfg: BrandProfile, interval: int, upload: bool):
     """Poll the data source and generate a video as each match finishes. When a
     whole matchday wraps up, build (and upload) its digest recap too."""
@@ -213,6 +241,12 @@ def cmd_scheduler(cfg: BrandProfile, interval: int, upload: bool):
     print(f"[scheduler] watching {source.name} fixtures every {interval}s "
           f"(profile '{cfg.id}'). Ctrl+C to stop.")
     failures = 0
+    attempts: dict = {}     # fixture_id -> failed generations, see _release
+    no_score: set = set()   # finished matches still missing a score, reported once
+    # A run that publishes as it goes cannot be retried blindly: if it raised
+    # AFTER the upload went through, a second run would put a second public copy
+    # on the channel. Only a generate-only scheduler hands a failure back.
+    retry_failed = not (upload or getattr(cfg, "AUTO_UPLOAD", False))
     # The first pass sweeps the last week, so a match that finished while this
     # process was down still gets its reel. Cleared only after a pass completes
     # without raising, so an outage that is still going when we start does not
@@ -224,7 +258,8 @@ def cmd_scheduler(cfg: BrandProfile, interval: int, upload: bool):
                 print(f"[scheduler] catching up on the last {_CATCHUP_DAYS} days "
                       f"in case anything finished while this was down...")
             for day in _poll_days(catchup):
-                for match in source.poll_finished(processed, day):
+                found = list(source.poll_finished(processed, day))
+                for i, match in enumerate(found):
                     # A match can belong in the channel without deserving a video
                     # of its own — a first-round cup tie between two clubs nobody
                     # knows is covered by its round's recap and nothing else. Mark
@@ -234,17 +269,35 @@ def cmd_scheduler(cfg: BrandProfile, interval: int, upload: bool):
                         print(f"[scheduler] {match.scoreline} — round-up only, no reel")
                         processed.add(match.fixture_id)
                         continue
+                    # Called finished with no score anyone can read. A reel built
+                    # on that narrates a result nobody reported: "Rōnin FC
+                    # None-None CP San Cristóbal" was judged a goalless draw and
+                    # passed every check, for a cup tie that finished 2-2 and went
+                    # to penalties. Leave it unprocessed so the next pass asks
+                    # again, and say so once rather than every two minutes.
+                    if match.home_goals is None or match.away_goals is None:
+                        processed.discard(match.fixture_id)
+                        if match.fixture_id not in no_score:
+                            no_score.add(match.fixture_id)
+                            print(f"[scheduler] {match.scoreline} — finished but no "
+                                  f"readable final score yet; not filming it")
+                        continue
                     where = f" [catch-up {day}]" if day else ""
                     print(f"[scheduler] finished: {match.scoreline}{where} — generating...")
-                    run_match(cfg.id, match, do_video=True, do_upload=upload)
+                    try:
+                        run_match(cfg.id, match, do_video=True, do_upload=upload)
+                    except Exception:
+                        if retry_failed:
+                            _release(processed, found[i:], attempts)
+                        raise
             _maybe_run_digest(cfg, source, upload)
             failures = 0
             catchup = False
         except Exception as e:  # noqa: BLE001
             failures += 1
             print(f"[scheduler] error ({failures} in a row): {e}")
-        # Back off while it keeps failing. A match or digest that errors is
-        # never recorded as done, so the next pass retries it — which is what we
+        # Back off while it keeps failing. A match or digest that errors is not
+        # recorded as done (see _release), so the next pass retries it — what we
         # want for a blip, and a quota-burning trap for an outage: every retry
         # of every pending match spends tokens on the SAME failure. Doubling the
         # wait turned six days of polling into a handful of attempts, and kept
