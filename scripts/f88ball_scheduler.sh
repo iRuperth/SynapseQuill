@@ -34,12 +34,9 @@ UPLOAD="${F88_UPLOAD:-no}"
 
 cd "$PROJECT_DIR"
 
-# uv lives in ~/.local/bin; ensure it is on PATH when launchd runs us.
-export PATH="$HOME/.local/bin:$PATH"
-
-# Unbuffered stdout so the log file shows activity live (stdout is a file
-# under launchd, which would otherwise block-buffer prints for hours).
-export PYTHONUNBUFFERED=1
+# PATH for uv, unbuffered output, and a loud stop if uv is gone.
+source "$SCRIPT_DIR/f88ball_env.sh"
+f88_require_uv scheduler
 
 ARGS=(--profile "$PROFILE" --scheduler --interval "$INTERVAL")
 if [ "$UPLOAD" = "yes" ]; then

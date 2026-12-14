@@ -49,11 +49,17 @@ case "${1:-status}" in
     # launchctl, which under `pipefail` makes the pipe report failure even when
     # the agent IS loaded (false "Not running").
     line="$(launchctl list | grep "$LABEL" || true)"
-    if [ -n "$line" ]; then
+    if [ -z "$line" ]; then
+      echo "🔴 Not running."
+    elif [ "$(echo "$line" | awk '{print $1}')" != "-" ]; then
       echo "🟢 Running:"
       echo "$line"
     else
-      echo "🔴 Not running."
+      # Loaded is not running. With no pid, KeepAlive is relaunching a process
+      # that keeps dying — this said "Running" for five days while every spawn
+      # died on a missing uv. The exit code is the part that tells the truth.
+      echo "🔴 Loaded but NOT running — last exit $(echo "$line" | awk '{print $2}'):"
+      tail -n 5 "${LOG%.log}.err.log" 2>/dev/null || true
     fi
     ;;
   logs)

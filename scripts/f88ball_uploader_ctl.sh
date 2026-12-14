@@ -50,17 +50,29 @@ case "${1:-status}" in
     echo "Stopped. Nothing will be published until you start it again."
     ;;
   status)
-    if launchctl list | grep -q "$LABEL"; then
-      echo "Installed and loaded:"
-      launchctl list | grep "$LABEL"
-    else
+    # Read the list first: `launchctl list | grep -q` can SIGPIPE launchctl,
+    # which under pipefail reads as "not loaded" when it is.
+    line="$(launchctl list | grep "$LABEL" || true)"
+    if [ -z "$line" ]; then
       echo "Not loaded."
+    else
+      echo "Installed and loaded:"
+      echo "$line"
+      # No pid between runs is normal for a job that runs and exits; a non-zero
+      # last exit is not. Every run died on a missing uv for five days while
+      # this printed "loaded" and a log tail with nothing wrong in it, because
+      # the error went to the OTHER file.
+      code="$(echo "$line" | awk '{print $2}')"
+      if [ "$code" != "0" ]; then
+        echo "--- last run FAILED (exit $code) ---"
+        tail -n 5 "${LOG%.log}.err.log" 2>/dev/null || true
+      fi
     fi
     [ -f "$LOG" ] && echo "--- last run ---" && tail -n 12 "$LOG"
     ;;
   pending)
     cd "$PROJECT_DIR"
-    export PATH="$HOME/.local/bin:$PATH"
+    source "$SCRIPT_DIR/f88ball_env.sh"
     uv run python scripts/f88ball_upload_backlog.py \
         --profile "${F88_PROFILE:-laliga_es}" \
         --privacy "${F88_PRIVACY:-public}" --dry-run

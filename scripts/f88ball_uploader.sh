@@ -35,8 +35,9 @@ PRIVACY="${F88_PRIVACY:-public}"
 LIMIT="${F88_UPLOAD_LIMIT:-0}"
 
 cd "$PROJECT_DIR"
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-export PYTHONUNBUFFERED=1
+# PATH for uv, unbuffered output, and a loud stop if uv is gone.
+source "$SCRIPT_DIR/f88ball_env.sh"
+f88_require_uv uploader
 
 echo "[uploader] $(date '+%Y-%m-%d %H:%M:%S') — publishing up to $LIMIT as '$PRIVACY'"
 exec uv run python scripts/f88ball_upload_backlog.py \
