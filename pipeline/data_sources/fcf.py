@@ -18,7 +18,8 @@ a Tercera Catalana video gets the same factual richness as a LaLiga one:
 What it does NOT have is possession/shot statistics or a goal description, so
 the narration stays factual but leaner. Nor does it list cup ties: the results
 page covers the league only, so a Copa Catalunya match reaches the channel
-through the backup source (ronin_digital.py) with its score alone.
+through the backup source (ronin_digital.py), with its score and scorers but
+no names on the cards.
 
 THE SITE WAS REBUILT, AND NOTHING SAID SO. The first version of this module read
 acta links shaped "/resultados/partidos/acta/<season>/<sport>/<competition>/…"

@@ -14,10 +14,11 @@ DATA_PROVIDER (env / profile):
     fcf           Federació Catalana de Futbol — Catalan amateur leagues
                   (Tercera Catalana), for a club ESPN does not cover. Reads the
                   federation acta, so it DOES carry scorers, minutes and cards.
-    ronindigital  The same club's community site. Only the scoreline, crests and
-                  kickoff — no scorers. Its value is that it is kept current:
-                  it is the backup that stops a season going unnoticed when the
-                  acta source falls behind. See ronin_digital.py.
+    ronindigital  The same club's community site: score, crests, kickoff and
+                  scorers, but no names on the cards. Its value is that it is
+                  kept current: it is the backup that stops a match going
+                  unnoticed when the acta source falls behind. See
+                  ronin_digital.py.
     multi         SEVERAL of the above merged into one feed, each leg optionally
                   narrowed to one club. This is what lets a channel cover all of
                   LaLiga AND one amateur club, from two unrelated providers.

@@ -10,34 +10,50 @@ minutes, cards, referee and line-ups. But on 4 Sep 2026 it held NOTHING of the
 BeSoccer both already listed the full Tercera Catalana fixture list. A club feed
 that goes quiet for a whole season is not a feed, so this exists to guarantee
 the match is at least NOTICED. See fallback.FallbackSource for how the two are
-combined: the acta still wins whenever it exists.
+combined: the acta still wins whenever it has the result.
 
-WHAT IT YIELDS: the scoreline, both crests, the kickoff datetime and the
-competition as the site names it ("3ª Catalana."). NOT the goals — there is no
-scorer or minute anywhere on the page, so a video built from this source alone
-narrates the result without naming who scored. That is the whole reason it is
-the backup and not the primary.
+THE SITE WAS REBUILT, AND THIS WENT BLIND. Until November 2026 the fixtures page
+embedded the whole season as JSON, and that JSON was what this module read. By
+December the page embedded only the NEXT match, the rest of the calendar became
+plain links to one page per match, and this source found no result at all — so
+when roninfc.fans was slow to publish, there was nothing to fall back on, and
+PD Pajaril 0-4 Rōnin FC (28 Nov) and Rōnin FC 10-0 San Lorenzo (13 Dec) got no
+video. A calendar that links to no match now raises LayoutChanged, which the
+fallback logs on every poll, instead of quietly returning nothing.
 
-HOW IT IS PARSED. The site is a Next.js app whose match list is embedded in the
-HTML itself as React Server Component payload — `self.__next_f.push([1,"…"])`
-chunks holding JSON with the quotes backslash-escaped. So the data is read
-straight out of the delivered document with no headless browser and no call to
-the site's /api/, which its robots.txt disallows (verified 4 Sep 2026:
-`User-Agent: * / Allow: / Disallow: /api/`). One request serves every fixture of
-the season, which is why the poll costs the same whether it is asked for one day
-or twelve.
+WHAT IT YIELDS: the score (and a shoot-out), both crests, the kickoff, the
+competition and Rōnin's own ground when it is the home side — and, since the
+rebuild, every goal with its scorer, its minute and its side, penalties marked.
+Cards are only counted on the page, never named, so none are read.
 
-Fixture ids are the site's own ("match-2026181442"), which are stable and
-already filename-safe.
+HOW IT IS READ.
+    calendar   /partidos — every match of the season, played or not, as a link
+               /partidos/<rival>-<YYYY-MM-DD>. The date in the link is the
+               club's own calendar day, which is all fixtures_on needs.
+    match      /partidos/<rival>-<YYYY-MM-DD> — a schema.org SportsEvent (teams,
+               crests, kickoff, competition) and the result card: the score
+               with any shoot-out in its <small>, one "goles" list per side
+               (the column says whose goals they are: "lado" is the home side,
+               "lado der" the away one), the state and the site's own match
+               number. A played match's page is final, so it is cached for a
+               month; any other for fifteen minutes.
+robots.txt allows all of it (verified 14 Dec 2026: `User-agent: * / Allow: /`,
+Content-Signal search=yes, ai-train=no — nothing here trains a model).
+
+Fixture ids are the site's own match numbers ("match-2027106935") — the same
+numbers its embedded JSON used, so matches filmed before the rebuild keep their
+ids. An upcoming match carries no number yet, so until it is played its id is
+its link slug.
 """
 
+import html as _html
 import json
 import re
 from datetime import date as _date
 
 import requests
 
-from pipeline.match_monitor import Match
+from pipeline.match_monitor import Goal, Match
 
 from . import cache
 from .base import FootballDataSource
@@ -50,37 +66,167 @@ _FIXTURES = "/partidos"
 _HEADERS = {"User-Agent": "F88tball/1.0 (football highlight generator; contact via repo)"}
 _TIMEOUT = 30
 
-# One document carries the WHOLE season, so this TTL is not a per-match cost:
-# fifteen minutes bounds the site to at most four requests an hour no matter how
-# often the scheduler wakes.
+# The calendar and an unplayed match's page: fifteen minutes bounds the site to
+# a few requests an hour however often the scheduler wakes.
 _TTL = 15 * 60
+# A played match's page never changes again.
+_DONE_TTL = 30 * 24 * 3600
 
-# A finished match on this site is labelled in Spanish. Anything else ("Próximo",
-# "En directo") is not a result yet.
+# A finished match on this site is labelled in Spanish. Anything else is not a
+# result yet.
 _DONE = "finalizado"
 
-# The site prints the competition with a numeral and a trailing dot ("3ª
-# Catalana."), sometimes followed by the round ("4ª Catalana. Jornada 25").
-# core/competitions.py matches its presets against this string, so both the
-# numeral forms and the round suffix are handled there by the tier aliases.
+_LINK = re.compile(r'href="/partidos/([a-z0-9-]+?-(\d{4}-\d{2}-\d{2}))"')
+_LD = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
+_CARD = re.compile(r'<article class="rd-entrada[^"]*"[^>]*>(.*?)</article>', re.S)
+_SIDE = re.compile(r'<div class="lado( der)?\s*"[^>]*>(.*?)(?=<div class="lado|<div class="centro)',
+                   re.S)
+_GOALS = re.compile(r'<div class="goles">(.*?)</div>', re.S)
+_SCORE = re.compile(r'<h1 class="m">(.*?)</h1>', re.S)
+_FIELD = re.compile(r">(Estado|Jornada|Ronda|Competición)<b>(.*?)</b>", re.S)
+_CODE = re.compile(r'rd-codigo[^>]*>\s*<i></i>\s*<span>(\d+)</span>')
+# One minute of a scorer's entry, with what the site marks after it: "67' pen."
+# for a penalty, and "p.p." would be an own goal (none so far in 2026/27).
+_MINUTE = re.compile(r"(\d+(?:\+\d+)?)\s*['’]\s*(pen\.?|p\.\s?p\.?|\(p\.?p\.?\))?", re.I)
+
+
+class LayoutChanged(RuntimeError):
+    """The page no longer carries what this module reads. Raised instead of
+    returning nothing — see the module docstring for what the silence cost."""
+
+
+def _text(fragment: str) -> str:
+    """Visible text of an HTML fragment, whitespace-collapsed."""
+    bare = re.sub(r"<[^>]+>", " ", fragment.replace("<!-- -->", ""))
+    return re.sub(r"\s+", " ", _html.unescape(bare)).strip()
+
+
+def _minute_key(goal: Goal) -> tuple[int, int]:
+    base, _, extra = goal.minute.partition("+")
+    return int(base), int(extra or 0)
+
+
+def _goals(fragment: str, team: str) -> list[Goal]:
+    """One side's scorers — "G. Nolla 12', 24', 39' · I. Parra 67' pen." — as one
+    Goal per minute."""
+    out = []
+    for entry in _text(fragment).split("·"):
+        first = re.search(r"\d", entry)
+        if first is None:
+            continue
+        player = entry[:first.start()].strip(" ,")
+        for minute, mark in _MINUTE.findall(entry[first.start():]):
+            mark = mark.lower()
+            kind = ("Penalty" if mark.startswith("pen") else
+                    "Own Goal" if mark else "Normal Goal")
+            out.append(Goal(player=player, team=team, minute=minute, kind=kind))
+    return out
+
+
+def _scores(card: str) -> tuple:
+    """(home, away, home_pens, away_pens) from the result card's headline:
+    "2-2" with "3-5 en penaltis" in its <small>. A score it cannot read stays
+    unknown rather than guessed."""
+    h1 = _SCORE.search(card)
+    if h1 is None:
+        return None, None, None, None
+    head = re.sub(r'<span class="sr-only">.*?</span>', " ", h1.group(1), flags=re.S)
+    small = re.search(r"<small>(.*?)</small>", head, re.S)
+    main = re.fullmatch(r"(\d+)\s*-\s*(\d+)", _text(re.sub(r"<small>.*?</small>", " ", head,
+                                                            flags=re.S)))
+    if main is None:
+        return None, None, None, None
+    pens = re.search(r"(\d+)\s*-\s*(\d+)\s*en penaltis", _text(small.group(1))) if small else None
+    return (int(main.group(1)), int(main.group(2)),
+            int(pens.group(1)) if pens else None, int(pens.group(2)) if pens else None)
+
+
+def parse_match(slug: str, page: str) -> Match | None:
+    """A match page as a Match, or None when it is not one."""
+    event = None
+    for raw in _LD.findall(page):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and data.get("@type") == "SportsEvent":
+            event = data
+    card = _CARD.search(page)
+    if event is None or card is None:
+        return None
+    card = card.group(1)
+    home_team, away_team = event.get("homeTeam") or {}, event.get("awayTeam") or {}
+    home = (home_team.get("name") or "").strip()
+    away = (away_team.get("name") or "").strip()
+    if not home or not away:
+        return None
+    fields = {k: _text(v) for k, v in _FIELD.findall(card)}
+    finished = fields.get("Estado", "").lower() == _DONE
+
+    competition = ((event.get("superEvent") or {}).get("name") or "").strip()
+    listed = fields.get("Competición", "")
+    if not competition:
+        competition = listed.split("·")[0].strip()
+    if fields.get("Jornada"):
+        rnd = "Jornada " + fields["Jornada"].split(" de ")[0].strip()
+    elif fields.get("Ronda"):
+        rnd = fields["Ronda"]
+    elif (j := re.search(r"·\s*J(\d+)", listed)) is not None:
+        rnd = f"Jornada {j.group(1)}"
+    else:
+        rnd = ""
+
+    home_goals = away_goals = home_pens = away_pens = None
+    goals: list[Goal] = []
+    if finished:
+        home_goals, away_goals, home_pens, away_pens = _scores(card)
+        for side in _SIDE.finditer(card):
+            listed_goals = _GOALS.search(side.group(2))
+            if listed_goals is not None:
+                goals += _goals(listed_goals.group(1), away if side.group(1) else home)
+        goals.sort(key=_minute_key)
+
+    code = _CODE.search(card)
+    start = (event.get("startDate") or "").strip()
+    # A real ground comes with its address, and the site has one only for
+    # Rōnin's own; an away fixture gets a made-up "Campo del <rival>" with none,
+    # so only an addressed venue is kept. Without any, the narrator was free to
+    # put a 10-0 in Rubí inside the "Cívitas Metropolitano".
+    place = event.get("location") or {}
+    town = ((place.get("address") or {}).get("addressLocality") or "").strip()
+    return Match(
+        fixture_id=f"match-{code.group(1)}" if code else slug,
+        status="FT" if finished else "NS",
+        home=home, away=away,
+        home_goals=home_goals, away_goals=away_goals,
+        home_pens=home_pens, away_pens=away_pens,
+        home_logo=(home_team.get("logo") or "").strip(),
+        away_logo=(away_team.get("logo") or "").strip(),
+        venue=(place.get("name") or "").strip() if town else "", city=town,
+        competition=f"{competition}. {rnd}" if rnd else competition,
+        round=rnd,
+        date=slug[-10:], kickoff=start,
+        goals=goals,
+    )
 
 
 class RoninDigitalSource(FootballDataSource):
-    """Rōnin FC's season, read from the community site's embedded payload."""
+    """Rōnin FC's season, read from the community site's match pages."""
 
     name = "ronindigital"
 
     def __init__(self, cfg=None):
         self.cfg = cfg
         self.base = (getattr(cfg, "RONIN_DIGITAL_BASE_URL", "") or _BASE).rstrip("/")
+        self._slugs: dict[str, str] = {}      # fixture id -> slug, as pages are read
 
     # ------------------------------------------------------------------
-    def _document(self) -> str:
-        key = ("ronindigital", self.base, _FIXTURES)
-        cached = cache.get(key, max_age=_TTL)
+    def _get(self, path: str, ttl: float) -> str:
+        key = ("ronindigital", self.base, path)
+        cached = cache.get(key, max_age=ttl)
         if cached is not None:
             return cached
-        r = requests.get(f"{self.base}{_FIXTURES}", headers=_HEADERS, timeout=_TIMEOUT)
+        r = requests.get(f"{self.base}{path}", headers=_HEADERS, timeout=_TIMEOUT)
         if not r.ok:
             stale = cache.get_stale(key)
             if stale is not None:
@@ -89,107 +235,54 @@ class RoninDigitalSource(FootballDataSource):
         cache.put(key, r.text)
         return r.text
 
-    # ------------------------------------------------------------------
-    def _all(self) -> list[Match]:
-        """Every fixture of the season, played or not.
+    def _calendar(self) -> list[tuple[str, str]]:
+        """(slug, day) of every match the season calendar links to, oldest first."""
+        links = sorted(set(_LINK.findall(self._get(_FIXTURES, _TTL))),
+                       key=lambda link: (link[1], link[0]))
+        if not links:
+            raise LayoutChanged(f"{self.name}: {self.base}{_FIXTURES} links to no match")
+        return links
 
-        The RSC payload escapes its JSON for embedding in a JavaScript string
-        literal, so the document's `\\"` are unescaped before the objects are
-        cut out of it. Each object is then parsed with a real JSON parser rather
-        than by regex, so a field moving or being added cannot silently produce
-        a half-read match.
-        """
-        doc = self._document().replace('\\"', '"')
-        seen: dict[str, Match] = {}
-        for raw in re.finditer(r'\{"id":"match-\d+".*?"startTime":"[^"]*"\}', doc):
-            try:
-                obj = json.loads(raw.group(0))
-            except json.JSONDecodeError:
-                continue          # a truncated chunk drops one match, not the feed
-            match = self._to_match(obj)
-            if match is not None:
-                # The page renders the same fixture in more than one block (a
-                # "next match" hero and the full calendar). Keeping the last one
-                # seen is safe: they carry identical data under identical ids.
-                seen[str(match.fixture_id)] = match
-        out = list(seen.values())
-        out.sort(key=lambda m: (m.date or "", str(m.fixture_id)))
-        return out
-
-    @staticmethod
-    def _to_match(obj: dict) -> Match | None:
-        home, away = (obj.get("homeTeam") or "").strip(), (obj.get("awayTeam") or "").strip()
-        if not home or not away:
-            return None
-        finished = (obj.get("status") or "").strip().lower() == _DONE
-        # `startTime` is a full ISO datetime with the club's own offset
-        # ("2026-09-20T12:30:00+02:00"); its date half is the calendar day the
-        # scheduler and the digest key everything off.
-        start = (obj.get("startTime") or "").strip()
-        day = start[:10]
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
-            return None           # without a date it can be neither polled nor grouped
-        home_goals = away_goals = home_pens = away_pens = None
-        if finished:
-            home_goals, away_goals, home_pens, away_pens = _scores(obj)
-        return Match(
-            fixture_id=str(obj.get("id") or "").strip(),
-            status="FT" if finished else "NS",
-            home=home, away=away,
-            home_goals=home_goals, away_goals=away_goals,
-            home_pens=home_pens, away_pens=away_pens,
-            home_logo=(obj.get("homeLogo") or "").strip(),
-            away_logo=(obj.get("awayLogo") or "").strip(),
-            competition=(obj.get("competition") or "").strip(),
-            date=day, kickoff=start,
-        )
+    def _match(self, slug: str) -> Match | None:
+        path = f"{_FIXTURES}/{slug}"
+        kept = cache.get(("ronindigital", self.base, path), max_age=_DONE_TTL)
+        match = parse_match(slug, kept) if kept is not None else None
+        if match is None or not match.is_finished:
+            match = parse_match(slug, self._get(path, _TTL))
+        if match is not None:
+            self._slugs[str(match.fixture_id)] = slug
+        return match
 
     # ------------------------------------------------------------------
     def fixtures_on(self, day: str | None = None) -> list[Match]:
         day = day or _date.today().isoformat()
-        return [m for m in self._all() if m.date == day]
+        return [m for slug, d in self._calendar() if d == day
+                if (m := self._match(slug)) is not None]
 
     def latest_finished(self, limit: int = 10) -> list[Match]:
-        done = [m for m in self._all() if m.is_finished]
-        done.sort(key=lambda m: (m.date or "", str(m.fixture_id)), reverse=True)
-        return done[:limit]
+        today = _date.today().isoformat()
+        done = []
+        for slug, day in reversed(self._calendar()):
+            if day > today:
+                continue
+            match = self._match(slug)
+            if match is not None and match.is_finished:
+                done.append(match)
+                if len(done) == limit:
+                    break
+        return done
 
     def fixture(self, fixture_id) -> Match:
-        """The match as the season listing already gives it.
-
-        There is no per-match page to fetch: this source has no goals to add, so
-        the listing entry IS the complete record. Callers still get a Match with
-        an empty `goals` list, exactly as they do for an FCF friendly whose acta
-        carries no goals either.
-        """
+        """The match with its goals. A played match is found by its number —
+        straight away when this process has already read its page, otherwise by
+        walking the calendar back from today; an upcoming one by its slug."""
         wanted = str(fixture_id)
-        for m in self._all():
-            if str(m.fixture_id) == wanted:
+        slug = self._slugs.get(wanted) or (None if wanted.startswith("match-") else wanted)
+        if slug is not None and (m := self._match(slug)) is not None:
+            return m
+        today = _date.today().isoformat()
+        for slug, day in reversed(self._calendar()):
+            if day <= today and (m := self._match(slug)) is not None \
+                    and str(m.fixture_id) == wanted:
                 return m
         raise LookupError(f"{self.name}: no fixture '{wanted}'")
-
-
-# A tie settled on penalties arrives with the shoot-out folded into BOTH score
-# fields, split where the site prints its dash: "2 (3" and "5) 2" is 2 (3-5) 2.
-# Read as plain numbers they are neither, so Rōnin's 2-2 Copa de Catalunya exit
-# against CP San Cristóbal (3-5 on penalties, 4 November) came through with no
-# score at all — and was narrated, and judged, as a goalless draw.
-_SHOOTOUT_HOME = re.compile(r"^\s*(\d+)\s*\(\s*(\d+)\s*$")
-_SHOOTOUT_AWAY = re.compile(r"^\s*(\d+)\s*\)\s*(\d+)\s*$")
-
-
-def _scores(obj: dict) -> tuple:
-    """(home, away, home_pens, away_pens) as the site reports a finished match."""
-    home, away = str(obj.get("homeScore") or ""), str(obj.get("awayScore") or "")
-    h, a = _SHOOTOUT_HOME.match(home), _SHOOTOUT_AWAY.match(away)
-    if h and a:
-        return int(h.group(1)), int(a.group(2)), int(h.group(2)), int(a.group(1))
-    return _int(home), _int(away), None, None
-
-
-def _int(value) -> int | None:
-    """The scores arrive as strings ("5"); a blank or absent one is unknown."""
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
