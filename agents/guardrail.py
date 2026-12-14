@@ -616,6 +616,50 @@ def _fact_name_tokens(match: Match) -> set:
     return tokens
 
 
+# Short names and Spanish exonyms of clubs that share a club's first three
+# letters without being a misspelling of it.
+_CLUB_SHORT = {"barca", "atleti", "depor", "brujas", "basilea", "lieja"}
+
+
+def _garbled_team_issues(match: Match, text: str) -> list[str]:
+    """Flag a word dressed as one of the match's clubs but spelled otherwise.
+
+    A published narration opened "Real Madrid contra Osadilla" for Osasuna. A
+    lone capitalised word is exempt from the invented-name check — it is usually
+    a nickname or a demonym — so a mangled club name walked straight past it,
+    and the voice read it aloud in the first line of the reel.
+
+    Flagged only mid-sentence (an opening capital says nothing), when the word
+    shares the club's first three letters, is not the club's own word, is not
+    derived from it ('osasunista', 'madridista', 'sevillistas') and appears
+    nowhere in the match data or the known nicknames. "Shares" means exactly
+    three letters: a word that runs on past them is a short form or an exonym
+    ('Inter', 'Marsella', 'Rennes'), and a person in the data is allowed.
+    """
+    clubs = {_fold(w): team for team in (match.home, match.away)
+             for w in re.findall(r"[^\W\d_]+", team or "", re.UNICODE) if len(w) >= 5}
+    if not clubs:
+        return []
+    allowed = _fact_name_tokens(match) | _KNOWN_PROPER | _CLUB_SHORT
+    issues, seen = [], set()
+    for sentence in re.split(r"(?<=[.!?…”»\"])\s+|\n+|\s*[:|]\s*|\s+[—–-]\s+", text):
+        words = re.findall(r"\b[^\W\d_]+\b", sentence, re.UNICODE)
+        for word in words[1:]:
+            if not re.fullmatch(r"[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]{3,}", word):
+                continue
+            cand = _fold(word)
+            if cand in allowed or cand in seen:
+                continue
+            for club, team in clubs.items():
+                if (cand[:3] == club[:3] and cand[3:4] != club[3:4]
+                        and not club.startswith(cand) and not cand.startswith(club[:-1])):
+                    seen.add(cand)
+                    issues.append(f"'{word}' looks like a misspelling of {team} — write "
+                                  f"the clubs exactly as '{match.home}' and '{match.away}'")
+                    break
+    return issues
+
+
 def _invented_name_issues(match: Match, text: str) -> list[str]:
     """Flag a PERSON the match data never mentions.
 
@@ -1052,6 +1096,7 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     issues += _goal_type_issues(match, norm, summary=summary)
     issues += _name_spelling_issues(match, text)
     issues += _invented_name_issues(match, text)
+    issues += _garbled_team_issues(match, text)
     # _base_lang, not a raw startswith: a profile configured as "spanish" or
     # "castellano" is Spanish everywhere else in this file and was silently
     # losing the grammar check here alone.
