@@ -180,6 +180,27 @@ _ENCODE = dict(fps=30, codec="libx264", audio_codec="aac", audio_bitrate="192k",
                ffmpeg_params=["-crf", "18", "-movflags", "+faststart"])
 
 
+def _encode(video, out: Path, **params) -> Path:
+    """Encode `video` beside `out` under a name nothing looks for, and return
+    that file; the caller moves it into place with os.replace once everything
+    that goes with it is on disk.
+
+    The uploader runs every minute and publishes any record whose .mp4 exists,
+    so a video re-rendered for a record that already existed was up for grabs
+    while ffmpeg was still writing it: Rōnin FC 10-0 San Lorenzo was uploaded a
+    minute into its render, YouTube could not process the stub and deleted it,
+    and the finished file was then cleaned up as published. A rename within one
+    directory is atomic, so the .mp4 now appears whole or not at all.
+    """
+    part = out.with_name(f"{out.stem}.rendering{out.suffix}")
+    try:
+        video.write_videofile(str(part), logger=None, **(params or _ENCODE))
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    return part
+
+
 def reel_background(cfg: BrandProfile) -> str:
     """What sits behind a vertical reel: "brand" (default) — the white and gold
     lights with the logo's ball, drawn in code — or "crowd", the AI crowd photo
@@ -284,13 +305,16 @@ def assemble(cfg: BrandProfile, match: Match, images: list[Path],
     layers = [graphics, *_subtitle_clips(shifted, total, fmt)]
     video = CompositeVideoClip(layers, size=(fmt.width, fmt.height)).with_audio(audio)
     out = cfg.VIDEO_DIR / f"match_{match.fixture_id}.mp4"
-    video.write_videofile(str(out), logger=None, **_ENCODE)
+    part = _encode(video, out)
     voice.close()
     video.close()
     # The Short's cover, next to the video: upload_youtube sets it as the
     # thumbnail, so the channel shows the result rather than whatever frame
-    # YouTube picks (a yellow card caught mid-transition, until now).
+    # YouTube picks (a yellow card caught mid-transition, until now). Saved
+    # before the video moves into place, so the uploader never finds one
+    # without the other.
     renderer.thumbnail().save(out.with_suffix(".jpg"), quality=90)
+    os.replace(part, out)
     return out
 
 
@@ -341,9 +365,10 @@ def _assemble_single_screen(cfg: BrandProfile, match: Match, images: list[Path],
     video = CompositeVideoClip(layers, size=(fmt.width, fmt.height)).with_audio(audio)
 
     out = cfg.VIDEO_DIR / f"match_{match.fixture_id}.mp4"
-    video.write_videofile(str(out), logger=None, **_ENCODE)
+    part = _encode(video, out)
     audio.close()
     video.close()
+    os.replace(part, out)
     return out
 
 
@@ -376,7 +401,8 @@ def assemble_plain(cfg: BrandProfile, out_stem: str, backdrop: Path | None,
     video = CompositeVideoClip(layers, size=(fmt.width, fmt.height)).with_audio(audio)
 
     out = cfg.VIDEO_DIR / f"{out_stem}.mp4"
-    video.write_videofile(str(out), logger=None, **_ENCODE)
+    part = _encode(video, out)
     audio.close()
     video.close()
+    os.replace(part, out)
     return out

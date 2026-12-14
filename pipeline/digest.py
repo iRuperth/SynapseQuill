@@ -371,11 +371,14 @@ def run_daily_digest(profile_id: str, day: str, video_format: str = "reel", *,
             digest = digest.with_audio(CompositeAudioClip([music, digest.audio]))
 
     out = cfg.VIDEO_DIR / f"{stem}.mp4"
-    digest.write_videofile(str(out), fps=24, codec="libx264", audio_codec="aac",
-                          logger=None)
+    # Encoded under a side name and moved into place whole, so the uploader
+    # never publishes a recap ffmpeg is still writing (see video_assembler).
+    from .video_assembler import _encode
+    part = _encode(digest, out, fps=24, codec="libx264", audio_codec="aac")
     for s in segments:
         s.close()
     digest.close()
+    os.replace(part, out)
 
     # Digest hashtags: a minimal <competition> + #Resumen stack (#LaLiga for a
     # league round, #FIFAWorldCup #Mundial2026 for a World Cup day), led by a
