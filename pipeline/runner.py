@@ -220,13 +220,24 @@ def run_match(profile_id: str, match: Match, *,
                 images = build_visuals(cfg, match, fmt=fmt, on_step=on_step)
 
             on_step("voice", "Synthesising narration voice + subtitles")
+            from .change_speech import with_changes
             from .lineup_speech import with_elevens
             from .voice_generator import synthesize
-            # The elevens are read out by the reel that draws them, in Spanish.
-            # They join the script only here: what is checked, re-checked before
-            # an upload and stored is the narration the model wrote.
-            spoken = (with_elevens(narration, match)
-                      if fmt.vertical and cfg.LANGUAGE == "es" else narration)
+            # The elevens and the substitutions are read out from the data by the
+            # reel that draws them, in Spanish. They join the script only here:
+            # what is checked, re-checked before an upload and stored is the
+            # narration the model wrote.
+            read = {"elevens": fmt.vertical and cfg.LANGUAGE == "es",
+                    "changes": fmt.vertical and cfg.LANGUAGE == "es"}
+
+            def _spoken(text: str) -> str:
+                if read["elevens"]:
+                    text = with_elevens(text, match)
+                if read["changes"]:
+                    text = with_changes(text, match)
+                return text
+
+            spoken = _spoken(narration)
             audio_path, subtitles = synthesize(cfg, spoken)
 
             # --- 2b. Guardrail: keep the reel UNDER 2:59 ------------------
@@ -246,15 +257,22 @@ def run_match(profile_id: str, match: Match, *,
             # is bounded by a high safety cap only to avoid hanging forever if the
             # TTS misbehaves — in practice it fits long before then.
             secs = _audio_seconds(audio_path)
-            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and spoken != narration:
-                # First to go, before a word about any goal: the elevens stay on
-                # screen either way, and dropping them costs no LLM call.
-                on_step("duration", f"Voiceover is {secs:.0f}s — showing the elevens "
+            # First to go, before a word about any goal: the elevens, then the
+            # changes. Both stay on screen either way, and dropping them costs no
+            # LLM call.
+            for part, shown in (("elevens", "the elevens"), ("changes", "the changes")):
+                if secs <= _REEL_MAX_AUDIO_SECS or fmt.key != "reel" or not read[part]:
+                    continue
+                read[part] = False
+                if _spoken(narration) == spoken:
+                    continue
+                on_step("duration", f"Voiceover is {secs:.0f}s — showing {shown} "
                                     "without reading them out")
-                spoken = narration
+                spoken = _spoken(narration)
                 audio_path, subtitles = synthesize(cfg, spoken)
                 secs = _audio_seconds(audio_path)
-            result["elevens_read_out"] = spoken != narration
+            result["elevens_read_out"] = read["elevens"] and with_elevens(narration, match) != narration
+            result["changes_read_out"] = read["changes"] and bool(match.subs)
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel":
                 on_step("duration", f"Voiceover is {secs:.0f}s — trimming to fit "
                                     f"under 2:59")
@@ -274,8 +292,7 @@ def run_match(profile_id: str, match: Match, *,
                     "('acto seguido', 'mientras tanto', 'para colmo', 'qué "
                     "partidazo nos regalaron', 'lo que nadie esperaba').\n"
                     "- Do NOT mention ball possession, shots or any other team "
-                    "statistics — drop that recap entirely.\n"
-                    "- Substitutions: names and minute only, the fewest words.\n")
+                    "statistics — drop that recap entirely.\n")
                 if attempt >= 2:
                     # Still too long after stripping filler/stats: the goals
                     # themselves are the bulk now, so condense how each is told.
@@ -285,10 +302,7 @@ def run_match(profile_id: str, match: Match, *,
                         "build-up, the type of finish or who set it up. When one "
                         "player scored more than once, say it in one phrase "
                         "(e.g. 'X firmó un triplete') instead of narrating each "
-                        "goal separately.\n"
-                        "- LEAVE OUT the substitutions, all but the one that brought "
-                        "on a player who then scored. This overrides the rule to "
-                        "narrate every one.\n")
+                        "goal separately.\n")
                 squeeze += (
                     f"- Aim for about {target} words total. Tighten the intro and "
                     "the closing to one short line each.")
@@ -307,7 +321,8 @@ def run_match(profile_id: str, match: Match, *,
                     continue
                 narration = shorter
                 result["narration"] = narration
-                audio_path, subtitles = synthesize(cfg, narration)
+                spoken = _spoken(narration)
+                audio_path, subtitles = synthesize(cfg, spoken)
                 secs = _audio_seconds(audio_path)
             result["audio_seconds"] = round(secs, 1)
             if fmt.key == "reel" and secs > _REEL_MAX_AUDIO_SECS:

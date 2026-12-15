@@ -1,7 +1,8 @@
 """Elevens and substitutions, from the facts to the scenes.
 
-The narrator is told both, the fact check has to accept them being told, and the
-reel has to bring each up while the voice is on it.
+The reel reads both out from the data, so the narrator is given neither; the
+fact check still has to accept them being told, and the reel has to bring each
+up while the voice is on it.
 """
 
 from agents.guardrail import facts_check
@@ -98,27 +99,22 @@ def test_added_time_is_told_in_order():
                    ("goal", "90+6")]
 
 
-def test_only_a_whole_match_narration_is_given_the_changes():
+def test_no_model_is_given_the_changes():
+    """The reel reads them out from the data (change_speech): neither the
+    narrator nor the judge is handed them, and they cost the script no words."""
     m = _match()
-    facts = _facts_block(m, full=True)
-    assert ("minute 62: SUBSTITUTION — Barcelona: Dani Olmo comes ON for Fermín López; "
-            "Levante: Iván Romero comes ON for Roger Brugué") in facts
     assert "SUBSTITUTION" not in _facts_block(m)
+    assert "Fermín López" not in _facts_block(m)
+    quiet = _match(subs=[])
+    assert _length_for(m, "full") == _length_for(quiet, "full")
+    assert _max_tokens_for(m, "full") == _max_tokens_for(quiet, "full")
 
 
 def test_changes_do_not_stand_in_for_missing_goals():
     """A score, the changes and no scorer: the goals are unknown, not absent."""
-    facts = _facts_block(_match(goals=[]), full=True)
+    facts = _facts_block(_match(goals=[]))
     assert "No goal-scorer, minute or card detail is available" in facts
-    assert "SUBSTITUTION" in facts
-
-
-def test_the_changes_get_room_of_their_own():
-    quiet = _match(subs=[])
-    assert _length_for(_match(), "full").startswith(_length_for(quiet, "full"))
-    assert "1 short clause for the substitutions" in _length_for(_match(), "full")
-    assert _max_tokens_for(_match(), "full") > _max_tokens_for(quiet, "full")
-    assert _length_for(_match(), "digest_short") == _length_for(quiet, "digest_short")
+    assert "SUBSTITUTION" not in facts
 
 
 def test_the_fact_check_accepts_them_being_told():

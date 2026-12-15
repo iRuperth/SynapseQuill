@@ -13,7 +13,6 @@ import re
 from core import competitions
 from core.llm import call_llm, json_object
 
-from .lineups import Change, changes
 from .match_monitor import Match, MissedPenalty
 from .wc_calendar import _phase_for
 
@@ -240,23 +239,13 @@ def _miss_line(p: MissedPenalty) -> str:
     return line
 
 
-def _change_line(c: Change) -> str:
-    """One minute's substitutions: 'Espanyol: Pol Lozano comes ON for ...'."""
-    sides: dict[str, list[str]] = {}
-    for s in c.subs:
-        sides.setdefault(s.team, []).append(
-            f"{s.on} comes ON for {s.off}" + (" (who goes off injured)" if s.injury else ""))
-    told = "; ".join(f"{team}: {', '.join(who)}" for team, who in sides.items())
-    return f"minute {c.minute}: SUBSTITUTION — {told}"
-
-
-def _facts_block(match: Match, *, full: bool = False, stats: bool = True) -> str:
+def _facts_block(match: Match, *, stats: bool = True) -> str:
     """Build a compact, unambiguous factual summary for the LLM.
 
-    `full` adds what only a whole-match narration has room to tell, the
-    substitutions. A title, a social post or a twenty-second digest segment is
-    written without them. `stats=False` leaves the team statistics out: the reel
-    shows them on its final card, and a narrator who has them reads them out."""
+    The substitutions are not in it: the reel reads them out from the data (see
+    change_speech), so no model is asked to tell them or to judge them.
+    `stats=False` leaves the team statistics out: the reel shows them on its
+    final card, and a narrator who has them reads them out."""
     lines = []
     if match.competition:
         lines.append(f"Competition: {match.competition}")
@@ -351,11 +340,7 @@ def _facts_block(match: Match, *, full: bool = False, stats: bool = True) -> str
             events.append(_miss_line(ev))
         elif kind != "sub":
             events.append(told[id(ev)])
-        elif full:
-            events.append(_change_line(ev))
 
-    # Changes alone are not the match: a feed with a score, its substitutions
-    # and no scorer still has to be told as one whose goals are not known.
     if match.goals or match.cards or match.missed_pens:
         lines.append("Match events in chronological order (narrate ALL of them, in this order):")
         lines += [f"  - {line}" for line in events]
@@ -384,10 +369,6 @@ def _facts_block(match: Match, *, full: bool = False, stats: bool = True) -> str
                      "woodwork, cards, substitutions, NOR ANY STATISTIC — no "
                      "possession percentage, no shot or corner count, no "
                      "figure of any kind that is not printed above.")
-    if events and not (match.goals or match.cards or match.missed_pens):
-        lines.append("Substitutions, in chronological order (FACTS, the only "
-                     "incidents known):")
-        lines += [f"  - {line}" for line in events]
 
     # Players remaining after red cards — stated as a FACT so the narrator never
     # has to do the arithmetic itself (it was saying "10 hombres" after TWO
@@ -494,26 +475,14 @@ def _event_count(match: Match) -> int:
     narrator, and the guardrail judge expects to hear it. Leaving notes out
     understated a card-heavy game with a penalty sequence by a third, so it was
     given a budget for a much quieter match and kept dropping the last few
-    events. The substitutions have a budget of their own, see _changes_length."""
+    events. The substitutions are not narrated, see change_speech."""
     return (len(match.goals) + len(match.cards) + len(match.notes or [])
             + len(match.missed_pens))
 
 
-def _changes_length(match: Match) -> str:
-    """What the changes add to the word target. Counted apart from the events:
-    ten substitutions, a normal league match, would push every game into the
-    longest tier and pad its goals."""
-    n = len(changes(match))
-    if not n:
-        return ""
-    return (f" On top of that: {n} short clause{'s' if n > 1 else ''} for the "
-            "substitutions, one per minute listed, 8-20 words each.")
-
-
 def _length_for(match: Match, style: str) -> str:
-    """Word-length guidance, the changes included."""
-    target = _base_length(match, style)
-    return target + _changes_length(match) if style == "full" else target
+    """Word-length guidance."""
+    return _base_length(match, style)
 
 
 def _base_length(match: Match, style: str) -> str:
@@ -556,10 +525,7 @@ def _max_tokens_for(match: Match, style: str) -> int:
     if style != "full":
         return 700
     n = _event_count(match)
-    base = 700 if n <= 4 else 1000 if n <= 8 else 1400 if n <= 12 else 1900
-    # ~60 tokens a clause: two names in and two out, with their accents, cost
-    # more than the words they count as.
-    return base + 60 * len(changes(match))
+    return 700 if n <= 4 else 1000 if n <= 8 else 1400 if n <= 12 else 1900
 
 
 def _extra_rules(match: Match, style: str) -> str:
@@ -574,27 +540,13 @@ def _extra_rules(match: Match, style: str) -> str:
             "match. Do NOT mention line-ups, formations or who started. After them "
             "you may say what you like about the game before the first event, but "
             "nothing the events will tell again.\n")
-    # One shape for every change, not a choice of verbs. Spanish has as many ways
-    # to put the man going OFF first ("cambia a X por Y", "sustituye a X por Y",
-    # "X deja su sitio a Y") as the man coming ON, and offered a choice the model
-    # took the wrong ones: Zamora CF 0-3 Real Betis was narrated with "Isaiah
-    # Navarro deja su sitio a Carlos Ramos Blanco" — "deja su sitio" was one of
-    # the verbs this rule suggested — and then "cambia a Mauro Costa por Izan
-    # Yurrieta", both for the man coming on, and the judge let both through.
+    # The changes are read out from the data (change_speech). Told by the model,
+    # one was backwards in each of three narrations of Zamora CF 0-3 Real Betis,
+    # whatever the rule said about verbs, and the judge let every one through.
     if style == "full" and match.subs:
         rules += (
-            "- SUBSTITUTIONS: narrate EVERY one at its minute, in one quick clause per "
-            "minute — all the changes of that minute together, both teams' if both "
-            "moved — and ALWAYS in this one shape: 'entra' or 'entran', then who comes "
-            "ON, then 'por', then who goes OFF ('al 70 mueve el banquillo el Espanyol: "
-            "entran Jofre Carreras y Pol Lozano por Marcos Fernández y Alejandro "
-            "Santiago'). Vary the lead-in ('mueve el banquillo', 'refresca el equipo', "
-            "'turno de cambios'), NEVER the verb: 'cambia a X por Y', 'sustituye a X "
-            "por Y', 'X deja su sitio a Y' and 'X sale por Y' all say X went OFF, and "
-            "swapping who comes on with who goes off is a false fact. Keep them brisk, "
-            "a breath between the big moments: no "
-            "shouting, no reason for the change unless the facts say 'injured' ('se "
-            "marcha lesionado'), no opinion on the player.\n")
+            "- SUBSTITUTIONS: the reel reads every change out itself, between your "
+            "events. Do NOT mention any substitution, nor who comes on or goes off.\n")
     if match.missed_pens:
         rules += (
             "- PENALTY NOT SCORED: you MUST tell every one of them, it is as big a moment "
@@ -920,7 +872,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
 
     user = (
         "Write the spoken highlight narration for this finished match:\n\n"
-        f"{_facts_block(match, full=style == 'full', stats=style != 'full')}"
+        f"{_facts_block(match, stats=style != 'full')}"
     )
 
     messages = [

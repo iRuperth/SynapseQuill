@@ -159,7 +159,7 @@ def test_the_narrator_leaves_the_elevens_and_the_statistics_alone(monkeypatch):
     assert "Do NOT mention line-ups" in system and "Do NOT recite any statistic" in system
     assert "possession" not in user and "Courtois" not in user
     # The judge and the written texts still have them.
-    assert "60% possession" in narrator._facts_block(_match(stats=stats), full=True)
+    assert "60% possession" in narrator._facts_block(_match(stats=stats))
 
 
 def test_the_final_card_stays_up_long_enough_to_read_its_statistics():

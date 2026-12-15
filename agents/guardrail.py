@@ -1184,7 +1184,7 @@ def llm_judge(match: Match, text: str, language: str, *, provider: str | None = 
     from pipeline.narrator import _facts_block
 
     user = (
-        f"MATCH FACTS:\n{_facts_block(match, full=True)}\n\n"
+        f"MATCH FACTS:\n{_facts_block(match)}\n\n"
         f"EXPECTED LANGUAGE: {language}\n\n"
         f"NARRATION:\n{text}"
     )
