@@ -31,6 +31,13 @@ that window and was never filmed. So once _PRIMARY_GRACE has passed since
 kickoff, a finished match from the backup takes a day the primary still has no
 result for.
 
+WHAT THE ACTA LEAVES OUT. It lists both elevens but no substitution, and the
+backup's page has every one with its minute. So a match narrated from the acta
+borrows them from the backup's page of the same day (see _complete), under the
+acta's own spelling of each player — the shirt number is what ties the two lists
+together — or a goal by "Sofian Louah Mhand Yamna" would be followed by "S.
+Louah" coming off.
+
 ONE MATCH PER DAY is the assumption this whole module rests on, and it is only
 sound because both legs follow a SINGLE CLUB: a football club plays at most one
 fixture in a calendar day, so a day is enough to tell "these are the same match"
@@ -41,7 +48,8 @@ reuse this for a whole-league feed.
 
 from datetime import UTC, datetime, timedelta
 
-from pipeline.match_monitor import Match
+from pipeline.lineups import rows_by_number
+from pipeline.match_monitor import Lineup, Match
 
 from .base import FootballDataSource
 
@@ -66,6 +74,47 @@ def _overdue(match: Match) -> bool:
     if kickoff.tzinfo is None:
         return False
     return _now() - kickoff > _PRIMARY_GRACE
+
+
+def _squad(lineup: Lineup | None) -> list:
+    return [*lineup.players, *lineup.bench] if lineup is not None else []
+
+
+def _numbered(lineup: Lineup | None) -> dict:
+    """Shirt number -> player, for the numbers only one player of the side
+    wears. Amateur sheets do repeat them (CEF Viladecavalls fielded two 12s)."""
+    squad = _squad(lineup)
+    numbers = [p.number for p in squad]
+    return {p.number: p for p in squad if p.number and numbers.count(p.number) == 1}
+
+
+def _same_player(mine: Lineup | None, theirs: Lineup | None) -> dict[str, str]:
+    """The backup's spelling of each player -> the primary's, by shirt number.
+    A name two of the side's players share ("A. Romanos", twice) maps to nobody."""
+    ours = _numbered(mine)
+    spelled = [p.name for p in _squad(theirs)]
+    return {p.name: ours[n].name for n, p in _numbered(theirs).items()
+            if n in ours and spelled.count(p.name) == 1}
+
+
+def _borrow_positions(mine: Lineup, theirs: Lineup) -> None:
+    """Lay the primary's eleven out by the squad positions the backup files its
+    players under, when it has them and both agree on who started."""
+    known = {n: p for n, p in _numbered(theirs).items() if p in theirs.players}
+    eleven = mine.players
+    if not any(p.position for p in known.values()) or \
+            {p.number for p in eleven} != set(known):
+        return
+    for p in eleven:
+        p.position, p.label = known[p.number].position, known[p.number].label
+    order = [p.number for p in theirs.players]
+    mine.rows = rows_by_number(sorted(eleven, key=lambda p: order.index(p.number)))
+
+
+def _renamed(lineup: Lineup | None, team: str) -> Lineup | None:
+    if lineup is not None:
+        lineup.team = team
+    return lineup
 
 
 class FallbackSource(FootballDataSource):
@@ -160,4 +209,37 @@ class FallbackSource(FootballDataSource):
         raw = str(fixture_id)
         if raw.startswith(self._tag):
             return self._tagged(self.backup.fixture(raw[len(self._tag):]))
-        return self.primary.fixture(raw)
+        return self._complete(self.primary.fixture(raw))
+
+    def _complete(self, match: Match) -> Match:
+        """The primary's match with the substitutions, and the squad positions
+        that lay out an eleven, that only the backup has. Best-effort: a backup
+        that is down, or has no such match, costs those and nothing else."""
+        if match is None or not match.is_finished or match.subs or not match.date:
+            return match
+        try:
+            other = next((m for m in self.backup.fixtures_on(match.date)
+                          if m.is_finished), None)
+        except Exception as e:  # noqa: BLE001
+            print(f"[fallback] no substitutions for {match.scoreline}: "
+                  f"'{self.backup.name}' failed ({e})")
+            return match
+        # Same day is the same match (see above), and the same result in the
+        # same order is what makes it safe to take a side's changes as its own.
+        if other is None or (other.home_goals, other.away_goals) != \
+                (match.home_goals, match.away_goals):
+            return match
+        names: dict[str, dict[str, str]] = {}
+        for side, mine, theirs in ((match.home, match.home_lineup, other.home_lineup),
+                                   (match.away, match.away_lineup, other.away_lineup)):
+            names[side] = _same_player(mine, theirs)
+            if mine is not None and theirs is not None:
+                _borrow_positions(mine, theirs)
+        for s in other.subs:
+            s.team = match.home if s.team == other.home else match.away
+            s.on = names[s.team].get(s.on, s.on)
+            s.off = names[s.team].get(s.off, s.off)
+        match.subs = other.subs
+        match.home_lineup = match.home_lineup or _renamed(other.home_lineup, match.home)
+        match.away_lineup = match.away_lineup or _renamed(other.away_lineup, match.away)
+        return match

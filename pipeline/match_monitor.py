@@ -49,6 +49,52 @@ class Card:
 
 
 @dataclass
+class Sub:
+    on: str              # who came on
+    off: str             # who went off
+    team: str
+    minute: str          # "62" or "90+1"
+    injury: bool = False  # the provider says the change was forced by an injury
+
+
+@dataclass
+class MissedPenalty:
+    """A penalty that was taken and did not go in. Kept apart from the goals and
+    from the notes: as a note it was one line among others, cut off by their cap
+    or never matched at all, and the narrator left it out."""
+    player: str          # who took it
+    team: str
+    minute: str
+    outcome: str         # "saved" | "woodwork" | "wide"
+    keeper: str = ""     # who saved it, when the provider says
+    description: str = ""  # the provider's own sentence
+
+
+@dataclass
+class Player:
+    name: str
+    label: str = ""      # the short form drawn under the shirt
+    number: str = ""
+    position: str = ""   # as the provider writes it ("CD-L", "Defensa"); "" unknown
+
+
+@dataclass
+class Lineup:
+    """One side's starting eleven, as rows from the goalkeeper up the pitch, each
+    row left to right the way the side attacks."""
+    team: str
+    rows: list[list[Player]] = field(default_factory=list)
+    # "4-2-3-1" when the provider reports it. Empty means the rows are only an
+    # approximate layout, and nothing may state a formation.
+    formation: str = ""
+    bench: list[Player] = field(default_factory=list)
+
+    @property
+    def players(self) -> list[Player]:
+        return [p for row in self.rows for p in row]
+
+
+@dataclass
 class Match:
     # int for a single provider; a namespaced "<leg>-<id>" string when the feed
     # merges several providers (data_sources/multi.py), so ids from unrelated
@@ -84,7 +130,7 @@ class Match:
     #   stats: {team_name: {"possession": 53.0, "shots": 11, "shots_on": 5,
     #                       "corners": 6, "fouls": 12}} — from ESPN boxscore.
     #   notes: short factual play-by-play notes the keyEvents miss (VAR
-    #          overturns, goals off the post/bar, missed penalties), each
+    #          overturns, shots off the post/bar, how a penalty was won), each
     #          "minute · text", already in chronological order.
     stats: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
@@ -94,6 +140,12 @@ class Match:
     # then fall back to the brand palette.
     home_colors: tuple[str, ...] = ()
     away_colors: tuple[str, ...] = ()
+    # Who started, who came on for whom, and the penalties that were not scored.
+    # All best-effort: empty when the provider does not report them.
+    home_lineup: Lineup | None = None
+    away_lineup: Lineup | None = None
+    subs: list[Sub] = field(default_factory=list)
+    missed_pens: list[MissedPenalty] = field(default_factory=list)
 
     @property
     def is_finished(self) -> bool:

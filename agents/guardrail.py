@@ -107,10 +107,13 @@ def _named_players(match: Match) -> list[str]:
     """Every player the match data names — scorers and carded players alike.
 
     These are the clause boundaries: whichever of them the prose turns to next
-    is where the player being checked stops being the subject.
+    is where the player being checked stops being the subject. Whoever came on,
+    went off or missed a penalty bounds a clause just the same.
     """
     return list(dict.fromkeys([g.player for g in match.goals]
-                              + [c.player for c in match.cards]))
+                              + [c.player for c in match.cards]
+                              + [p.player for p in match.missed_pens]
+                              + [n for s in match.subs for n in (s.on, s.off)]))
 
 
 # A name introduced by one of these cues is the PASSER, not the actor. It sits
@@ -433,13 +436,14 @@ def _goal_type_issues(match: Match, text: str, *,
     per-scorer check would false-flag it."""
     issues = []
     folded = _fold(text)
-    # A penalty only becomes a GOAL when it is scored. One that is saved, missed
-    # or merely awarded lives in the event notes ("Penalty saved. Andrés Martín
-    # ... saved by David Soria"), and the facts block hands those to the narrator
+    # A penalty only becomes a GOAL when it is scored. One that is saved or
+    # missed is an event of its own (match.missed_pens) and one merely awarded
+    # lives in the event notes, and the facts block hands both to the narrator
     # to narrate — so a narration that mentions them is being FAITHFUL. Reading
     # goals alone flagged that as an invented penalty and burned all three
     # regeneration attempts on prose that was right the first time.
-    has_pen = (any("Pen" in (g.kind or "") for g in match.goals)
+    has_pen = (bool(match.missed_pens)
+               or any("Pen" in (g.kind or "") for g in match.goals)
                or any(_PEN_WORDS.search(_fold(n)) for n in (match.notes or [])))
     has_own = any("Own" in (g.kind or "") for g in match.goals)
     shootout = match.home_pens is not None or match.away_pens is not None
@@ -513,8 +517,8 @@ def _name_spelling_issues(match: Match, text: str) -> list[str]:
     rarely change a name's start), is NOT itself an exact fact token (another
     real player, e.g. Giménez next to Jiménez), and is not a common word."""
     fact_tokens = set()
-    for ev in [*match.goals, *match.cards]:
-        for tok in ev.player.split():
+    for player in _named_players(match):
+        for tok in player.split():
             if len(tok) >= 5:
                 fact_tokens.add(_fold(tok))
     if not fact_tokens:
@@ -607,6 +611,14 @@ def _fact_name_tokens(match: Match) -> set:
     # facts as inventions — "Brahim Díaz" for a VAR-overturned goal — on a third
     # of everything the channel had already published.
     parts += list(match.notes or [])
+    # Everyone who started, sat on the bench, was substituted or missed a
+    # penalty is in the data too, and the narrator is handed most of them.
+    parts += _named_players(match)
+    for p in match.missed_pens:
+        parts += [p.team, p.keeper, p.description]
+    for side in (match.home_lineup, match.away_lineup):
+        if side is not None:
+            parts += [p.name for p in [*side.players, *side.bench]]
     parts += list((match.stats or {}).keys())
     tokens = set()
     for part in parts:
@@ -1002,6 +1014,11 @@ def _wrong_latin_language(text: str, language: str) -> str:
     return ""
 
 
+# A formation written in digits, "4-3-3" or "3-4-2-1". Read as scores it is a
+# 4-3 that never happened, so it is blanked before the scores are looked for.
+_FORMATION = re.compile(r"(?<![\d-])\d(?:\s?-\s?\d){2,4}(?![\d-])")
+
+
 def facts_check(match: Match, text: str, language: str = "es", *,
                 ordered_score: bool = True, summary: bool = False) -> dict:
     """Cheap, deterministic verification against the raw match data.
@@ -1038,7 +1055,7 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     # Normalise unicode dashes (‑ – —) to a plain hyphen first.
     norm = text.translate({0x2010: "-", 0x2011: "-", 0x2012: "-",
                            0x2013: "-", 0x2014: "-", 0x2212: "-"})
-    norm = _digitise_scores(norm)
+    norm = _digitise_scores(_FORMATION.sub(" ", norm))
     h, a = match.home_goals, match.away_goals
     # A goalless draw is narrated as "empate sin goles" far more often than as a
     # literal "0-0", so the score-token check would false-fail almost every real
@@ -1123,7 +1140,10 @@ _JUDGE_SYS = (
     "You are a strict fact-checking judge. Given the MATCH FACTS and a generated "
     "NARRATION, decide if the narration is grounded in the facts (no invented "
     "scores, scorers, minutes; every card keeps its EXACT colour from the facts — "
-    "a red card narrated as yellow, or yellow as red, is NOT grounded; every goal "
+    "a red card narrated as yellow, or yellow as red, is NOT grounded; a penalty "
+    "the facts say was NOT SCORED is never told as a goal; in a substitution who "
+    "comes on and who goes off are never swapped; no formation is stated unless "
+    "the facts give it; every goal "
     "keeps its exact type — penalty and own goal must be narrated as such — and "
     "its body part: a header never becomes a shot, a right foot never becomes a "
     "left foot, and no body part may be invented), is written "
@@ -1170,7 +1190,7 @@ def llm_judge(match: Match, text: str, language: str, *, provider: str | None = 
     from pipeline.narrator import _facts_block
 
     user = (
-        f"MATCH FACTS:\n{_facts_block(match)}\n\n"
+        f"MATCH FACTS:\n{_facts_block(match, full=True)}\n\n"
         f"EXPECTED LANGUAGE: {language}\n\n"
         f"NARRATION:\n{text}"
     )

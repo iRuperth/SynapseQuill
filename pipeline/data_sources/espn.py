@@ -20,7 +20,8 @@ from datetime import date, timedelta
 
 import requests
 
-from pipeline.match_monitor import Card, Goal, Match
+from pipeline.lineups import rows_by_formation, rows_by_number
+from pipeline.match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Player, Sub
 
 from .base import FootballDataSource
 
@@ -342,7 +343,10 @@ class EspnSource(FootballDataSource):
         )
         match.goals, match.cards = self._events(data)
         match.stats = _team_stats(data)
+        match.missed_pens = _missed_penalties(data)
         match.notes = _key_notes(data)
+        match.subs = _substitutions(data)
+        match.home_lineup, match.away_lineup = _lineups(data)
         return match
 
     # ------------------------------------------------------------------
@@ -411,30 +415,130 @@ def _team_stats(summary: dict) -> dict:
 
 
 # Commentary lines worth surfacing that the goal/card key-events miss: a VAR
-# overturn, a goal off the woodwork, a missed/saved penalty, and HOW a penalty
-# was won (who drew it / who conceded it in the box). Matched on ESPN's own
-# wording so nothing is invented; capped to keep the facts block tight.
+# overturn, a goal off the woodwork, and HOW a penalty was won (who drew it /
+# who conceded it in the box). Matched on ESPN's own wording so nothing is
+# invented; capped to keep the facts block tight. A penalty that was not scored
+# is NOT here: it is an event of its own, see _missed_penalties.
 _NOTE_RE = re.compile(
     r"\b(VAR|overturned|disallowed|ruled out|hits the (?:post|bar|crossbar)|"
-    r"off the (?:post|bar|crossbar)|misses the penalty|penalty saved|"
-    r"saved penalty|misses? a penalty|draws a foul in the penalty area|"
+    r"off the (?:post|bar|crossbar)|draws a foul in the penalty area|"
     r"penalty conceded by)\b", re.IGNORECASE)
+_NOT_SCORED = re.compile(r"^\s*penalty (?:saved|missed)\b", re.IGNORECASE)
 
 
 def _key_notes(summary: dict, limit: int = 6) -> list[str]:
     """Short factual notes from the play-by-play commentary that the key events
-    don't carry (VAR, woodwork, missed penalties). Each is 'minute · text', in
-    chronological order, capped at `limit`."""
+    don't carry (VAR, woodwork, how a penalty was won). Each is 'minute · text',
+    in chronological order, capped at `limit`."""
     notes: list[str] = []
     for c in summary.get("commentary") or []:
         text = (c.get("text") or "").strip()
-        if not text or not _NOTE_RE.search(text):
+        if not text or not _NOTE_RE.search(text) or _NOT_SCORED.match(text):
             continue
         minute = _minute(c.get("time"), "")
         notes.append(f"{minute} · {text}" if minute else text)
         if len(notes) >= limit:
             break
     return notes
+
+
+# ---------------------------------------------------------------------------
+# Penalties that were not scored, substitutions and starting elevens.
+# ---------------------------------------------------------------------------
+# "Penalty saved. Yéremy Pino (Crystal Palace) right footed shot saved in the
+# bottom left corner by Unai Marrero (Real Sociedad)." — and, for the rest,
+# "Penalty missed. Harry Kane (England) right footed shot is close, but misses
+# to the right." or "Penalty missed! Still Barcelona 0, Villarreal 2. Lamine
+# Yamal (Barcelona) hits the right post with a left footed shot."
+_PEN_SAVED = re.compile(r"^\s*penalty saved\b", re.IGNORECASE)
+_PEN_KEEPER = re.compile(r"\bsaved\b.*?\bby\s+(.+?)\s*\([^()]*\)\s*\.?\s*$", re.IGNORECASE)
+_PEN_WOODWORK = re.compile(r"\bhits the (?:left |right )?(?:post|bar|crossbar)\b",
+                           re.IGNORECASE)
+
+
+def _missed_penalties(summary: dict) -> list[MissedPenalty]:
+    """Every penalty taken and not scored, from the key events.
+
+    They used to reach the narrator only as a commentary note, and most misses
+    never did: the note filter looked for "misses the penalty" while ESPN writes
+    "Penalty missed", and a penalty past the sixth note was cut off — 10 of the
+    13 misses in the match cache went untold. The outcome is read from the
+    sentence, not from the event's type, because the type is sometimes wrong
+    (a "Penalty - Missed" whose text reads "Penalty saved"). A terse line like
+    "Jon Arrasate (Atlético Tordesillas) Penalty - Saved at 86'" is skipped: the
+    player it names is the goalkeeper, and the taker is not given. A shoot-out
+    kick is not a key event, so none of these is one.
+    """
+    out = []
+    for ke in summary.get("keyEvents") or []:
+        text = " ".join((ke.get("text") or "").split())
+        if ke.get("shootout") or not _NOT_SCORED.match(text):
+            continue
+        parts = ke.get("participants") or [{}]
+        player = (parts[0].get("athlete") or {}).get("displayName", "")
+        if not player:
+            continue
+        saved = bool(_PEN_SAVED.match(text))
+        keeper = _PEN_KEEPER.search(text) if saved else None
+        out.append(MissedPenalty(
+            player=player, team=(ke.get("team") or {}).get("displayName", ""),
+            minute=_minute(ke.get("clock"), "?"),
+            outcome="saved" if saved else "woodwork" if _PEN_WOODWORK.search(text) else "wide",
+            keeper=keeper.group(1) if keeper else "", description=text))
+    return out
+
+
+def _substitutions(summary: dict) -> list[Sub]:
+    """Every change, with who came on first: ESPN lists the two participants in
+    that order on all 6340 substitutions in the match cache (checked against the
+    rosters' own subbedIn/subbedOut), whatever the sentence looks like."""
+    out = []
+    for ke in summary.get("keyEvents") or []:
+        if (ke.get("type") or {}).get("text") != "Substitution":
+            continue
+        names = [(p.get("athlete") or {}).get("displayName", "")
+                 for p in ke.get("participants") or []]
+        if len(names) < 2 or not all(names[:2]):
+            continue
+        out.append(Sub(on=names[0], off=names[1],
+                       team=(ke.get("team") or {}).get("displayName", ""),
+                       minute=_minute(ke.get("clock"), "?"),
+                       injury="because of an injury" in (ke.get("text") or "").lower()))
+    return out
+
+
+def _lineups(summary: dict) -> tuple[Lineup | None, Lineup | None]:
+    """(home, away) starting elevens, each None unless all eleven are known."""
+    found: dict[str, Lineup] = {}
+    for side in summary.get("rosters") or []:
+        starters, bench = [], []
+        for entry in side.get("roster") or []:
+            who = entry.get("athlete") or {}
+            player = Player(name=who.get("displayName", ""),
+                            label=who.get("lastName") or who.get("displayName", ""),
+                            number=str(entry.get("jersey") or ""),
+                            position=((entry.get("position") or {}).get("abbreviation") or "")
+                            if entry.get("starter") else "")
+            (starters if entry.get("starter") else bench).append((player, who))
+        if len(starters) != 11:
+            continue
+        # Two Fernández in one attack: both get their initial.
+        labels = [p.label for p, _ in starters]
+        for p, who in starters:
+            if labels.count(p.label) > 1:
+                p.label = who.get("shortName") or p.name
+        eleven = [p for p, _ in starters]
+        formation = side.get("formation") or ""
+        rows = rows_by_formation(eleven, formation)
+        if rows is None:
+            formation = ""
+            for p in eleven:
+                p.position = ""
+            rows = rows_by_number(eleven)
+        found[side.get("homeAway", "")] = Lineup(
+            team=(side.get("team") or {}).get("displayName", ""), rows=rows,
+            formation=formation, bench=[p for p, _ in bench])
+    return found.get("home"), found.get("away")
 
 
 # ---------------------------------------------------------------------------

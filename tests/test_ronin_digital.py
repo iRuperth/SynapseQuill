@@ -241,3 +241,164 @@ def test_a_calendar_linking_to_no_match_raises_instead_of_going_quiet(site):
     site.pages["/partidos"] = "<html>Nada por aquí</html>"
     with pytest.raises(LayoutChanged):
         RoninDigitalSource().fixtures_on("2026-12-13")
+
+
+# ── elevens and substitutions ────────────────────────────────────────────
+def _change(minute, on, off, home=True):
+    cell = (f'<svg></svg><span><span class="rd-verde"><a href="/plantilla/x">{on}</a></span> '
+            f'<small>por</small> <span class="rd-rojo">{off}</span></span>')
+    left, right = (cell, "") if home else ("", cell)
+    return (f'<li class="cambio"><span class="ev l">{left}</span><span class="min">{minute}'
+            f'&#x27;</span><span class="ev">{right}</span></li>')
+
+
+def _column(team, where, groups):
+    def listed(players):
+        return "".join(f'<li class=""><span class="dr">{n}</span><span>{who}</span>'
+                       f'<span class="marcas"></span></li>' for n, who in players)
+    body = "".join(f"<div><h3>{title}</h3><ul>{listed(players)}</ul></div>"
+                   for title, players in groups)
+    return f'<div><div class="cab"><img/>{team}<small>{where}</small></div>{body}</div>'
+
+
+OURS = [("Portería", [(31, "V. Rodríguez")]),
+        ("Defensa", [(15, "Cárdenas"), (23, "D. Ares"), (5, "G. Gomez")]),
+        ("Centro del campo", [(7, "Josimar Quintero"), (30, "G. Nolla"), (10, "Óscar Coll"),
+                              (8, "M. Pelaz"), (11, "R. Carbó"), (14, "Pol Rueda"),
+                              (2, "P. Donat")]),
+        ("Suplentes", [(20, "S. Louah"), (4, "A. González"), (25, "Dani Pérez (no jugó)")])]
+THEIRS = [("Once inicial", [(n, f"Rival {n}") for n in (15, 9, 12, 10, 3, 11, 6, 18, 5, 14, 25)]),
+          ("Suplentes", [(2, "J. Ledezma"), (16, "E. Alvarez")])]
+
+
+def full_page(*changes, ours=OURS, theirs=THEIRS):
+    return (SAN_LORENZO.replace("</body></html>", "")
+            + f'<section><ul class="rd-tl">{"".join(changes)}</ul></section>'
+            + '<section class="rd-sec"><div class="rd-alin">'
+            + _column("Rōnin FC", "Local", ours) + _column("San Lorenzo", "Visitante", theirs)
+            + "</div></section></body></html>")
+
+
+def test_both_elevens_are_read_with_their_numbers():
+    m = parse_match("san-lorenzo-2026-12-13", full_page())
+    home, away = m.home_lineup, m.away_lineup
+    assert [p.number for p in home.rows[0]] == ["31"] and len(home.players) == 11
+    assert [p.name for p in home.bench] == ["S. Louah", "A. González", "Dani Pérez"]
+    assert len(away.players) == 11 and away.rows[0][0].number == "25"
+    assert home.formation == away.formation == ""          # the site reports none
+
+
+def test_each_change_is_read_with_its_side_and_minute():
+    m = parse_match("san-lorenzo-2026-12-13", full_page(
+        _change(45, "S. Louah", "G. Nolla"), _change(45, "J. Ledezma", "Rival 15", home=False),
+        _change(57, "A. González", "Óscar Coll")))
+    assert [(s.team, s.on, s.off, s.minute) for s in m.subs] == [
+        ("Rōnin FC", "S. Louah", "G. Nolla", "45"),
+        ("San Lorenzo", "J. Ledezma", "Rival 15", "45"),
+        ("Rōnin FC", "A. González", "Óscar Coll", "57")]
+
+
+def test_a_page_with_its_changes_backwards_is_put_right():
+    """Rōnin FC 4-1 Olimpic Can Fatjo B brings every starter "on" for a
+    substitute. Told as printed, the scorer of three would have come off the
+    bench for a man who never left it."""
+    m = parse_match("san-lorenzo-2026-12-13", full_page(
+        _change(63, "G. Nolla", "S. Louah"), _change(77, "S. Louah", "Dani Pérez")))
+    assert [(s.on, s.off) for s in m.subs] == [("S. Louah", "G. Nolla"),
+                                               ("Dani Pérez", "S. Louah")]
+
+
+def test_a_change_that_fits_neither_way_round_is_not_told():
+    m = parse_match("san-lorenzo-2026-12-13", full_page(_change(60, "Nadie", "Tampoco")))
+    assert m.subs == []
+
+
+def test_a_page_without_those_blocks_still_gives_the_match():
+    m = parse_match("san-lorenzo-2026-12-13", SAN_LORENZO)
+    assert m.home_lineup is None and m.subs == [] and len(m.goals) == 10
+
+
+# ── the league table ─────────────────────────────────────────────────────
+def standings(*rows, league="Tercera Catalana"):
+    heads = ("", "Equipo", "PJ", "G", "E", "P", "GF", "GC", "DG", "Pts")
+    body = "".join(
+        f'<tr class=""><td class="pos">{i}</td><td class="eq"><div class="eq-in"><img '
+        f'src="https://cdn.resfu.com/img_data/equipos/{i}.png?size=60x&amp;lossy=1" alt=""/>'
+        f'<span class="nombre">{team}</span></div></td>'
+        + "".join(f"<td>{v}</td>" for v in (pj, g, e, p, gf, gc, f"{gf - gc:+d}", 3 * g + e))
+        + "</tr>" for i, (team, pj, g, e, p, gf, gc) in enumerate(rows, 1))
+    return (f'<div class="k">{league} · temporada 2026/27</div><table class="rd-tabla"><thead>'
+            f'<tr>{"".join(f"<th>{h}</th>" for h in heads)}</tr></thead><tbody>{body}'
+            f'</tbody></table>')
+
+
+TABLE = (("Rōnin FC", 2, 2, 0, 0, 14, 0), ("Badia del Vallès", 2, 1, 1, 0, 5, 2),
+         ("PB Ramon Llorens", 2, 1, 0, 1, 3, 3), ("Pª Blaugrana Sant Cugat", 2, 0, 1, 1, 2, 4),
+         ("San Lorenzo", 2, 0, 0, 2, 1, 12))
+
+
+def _season(monkeypatch, table):
+    """Two league matches and a cup tie, served from memory."""
+    monkeypatch.setattr(rd, "_date", SimpleNamespace(today=lambda: date(2026, 12, 15)))
+    pages = {
+        "/partidos/pd-pajaril-2026-11-28": page("PD Pajaril", "Rōnin FC", score="0-4",
+                                                jornada="11", start="2026-11-28T20:00:00+01:00"),
+        "/partidos/cp-san-cristobal-2026-12-02": page(
+            "Rōnin FC", "CP San Cristóbal", score="2-2", competition="Copa Catalunya",
+            jornada="", ronda="1/32"),
+        "/partidos/san-lorenzo-2026-12-13": SAN_LORENZO,
+        "/clasificacion": table}
+    pages["/partidos"] = "".join(f'<a href="{p}">x</a>' for p in pages if p.count("-") > 2)
+    source = RoninDigitalSource()
+    monkeypatch.setattr(source, "_get", lambda path, ttl: pages[path])
+    monkeypatch.setattr(rd.cache, "get", lambda *a, **k: None)
+    return source
+
+
+def test_the_table_is_shown_when_it_has_counted_this_match(monkeypatch):
+    source = _season(monkeypatch, standings(*TABLE))
+    rows = source.table_after(source.match_on("2026-12-13"))
+    assert [(r["rank"], r["team"], r["played"], r["gd"], r["points"]) for r in rows][0] == \
+        (1, "Rōnin FC", 2, 14, 6)
+    assert "size=500x" in rows[0]["flag"]
+
+
+def test_no_table_while_it_is_still_a_match_short(monkeypatch):
+    """Straight after full time. One of the two sites was a round behind on
+    15 December, with Rōnin on 31 points instead of 34."""
+    source = _season(monkeypatch, standings(("Rōnin FC", 1, 1, 0, 0, 4, 0), *TABLE[1:]))
+    assert source.table_after(source.match_on("2026-12-13")) == []
+
+
+def test_no_table_for_a_match_that_is_not_the_last(monkeypatch):
+    source = _season(monkeypatch, standings(*TABLE))
+    assert source.table_after(source.match_on("2026-11-28")) == []
+
+
+def test_a_cup_tie_has_no_table(monkeypatch):
+    source = _season(monkeypatch, standings(*TABLE))
+    assert source.table_after(source.match_on("2026-12-02")) == []
+
+
+def test_a_rebuilt_standings_page_is_not_read_as_an_empty_one():
+    with pytest.raises(LayoutChanged):
+        rd.parse_table("<table><tr><td>1</td></tr></table>")
+
+
+@pytest.mark.parametrize("acta, row", [
+    ("Peña Blaugrana Ramon Llorens", "PB Ramon Llorens"),
+    ("Peña Blaugrana Sant Cugat", "Pª Blaugrana Sant Cugat"),
+    ("C.D. Badia del Valles", "Badia del Vallès"),
+    ("U.D. San Lorenzo", "San Lorenzo"),
+])
+def test_a_club_is_found_in_the_table_however_the_acta_spells_it(acta, row):
+    _, rows = rd.parse_table(standings(*TABLE))
+    assert rd._row_of(rows, acta)["team"] == row
+
+
+def test_a_club_that_is_not_in_the_table_is_nobody():
+    _, rows = rd.parse_table(standings(*TABLE))
+    assert rd._row_of(rows, "Molins de Rei") is None
+    _, rows = rd.parse_table(standings(("Pª Blaugrana Castellbisbal", 1, 0, 0, 1, 0, 1),
+                                       ("Pª Blaugrana Sant Cugat", 1, 0, 0, 1, 0, 1)))
+    assert rd._row_of(rows, "Peña Blaugrana") is None           # two clubs share that word

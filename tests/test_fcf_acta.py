@@ -285,3 +285,51 @@ def test_a_club_type_in_front_does_not_lower_the_name_after_it():
     assert fcf._club("CAN RULL ROMULO TRONCHONI, CFU A") == "CFU Can Rull Romulo Tronchoni"
     assert fcf._club("ESCOLA DE FUTBOL VILADECAVALLS, C. A") == \
         "C. Escola de Futbol Viladecavalls"
+
+
+# ── the elevens ──────────────────────────────────────────────────────────
+def _squad(title, players) -> str:
+    rows = "".join(
+        f'<div class="group flex"><div class="flex"><span class="w-9">{n}</span>'
+        f'<span class="truncate">{name}</span></div><div class="shrink-0"><span title="13&#x27;">'
+        f'13<!-- -->&#x27;</span></div></div>' for n, name in players)
+    return f'<div class="px-4">{title}</div><div>{rows}</div>'
+
+
+def _side(where, team, starters, bench) -> str:
+    staff = '<div class="px-4">Cuerpo técnico</div><div><div><span>RUIZ, R</span>' \
+            '<span>DELEGAT</span></div></div>'
+    return (f'<div class="clip-angle"><div><div>{where}</div><h3>{team}</h3></div>'
+            f'{_squad("Titulares", starters)}{_squad("Suplentes", bench)}{staff}</div>')
+
+
+HOME_XI = [(n, f"LOCAL {n}, JUAN") for n in range(1, 12)]
+AWAY_XI = [(10, "COLL SOLER, OSCAR"), (25, "PEREZ AGUDO, DANIEL"), (21, "SORIANO GOMEZ, DAVID"),
+           *[(n, f"VISITANTE {n}, PAU") for n in range(2, 10)]]
+
+
+def _with_elevens(home=HOME_XI, away=AWAY_XI) -> str:
+    block = ('<div class="grid">' + _side("Local", "PB", home, [(12, "BANCO, LUIS")])
+             + _side("Visitante", "RÖNIN", away, [(31, "RODRIGUEZ JAIMEZ, VICTOR")]) + "</div>")
+    return ACTA_0_5.replace("</body>", block + "</body>")
+
+
+def test_both_elevens_and_benches_are_read_from_the_acta():
+    m = _source(_pages(acta=_with_elevens())).fixture(FID)
+    away = m.away_lineup
+    assert len(m.home_lineup.players) == len(away.players) == 11
+    assert [(p.number, p.name) for p in away.bench] == [("31", "Victor Rodriguez Jaimez")]
+    soriano = next(p for p in away.players if p.number == "21")
+    assert (soriano.name, soriano.label) == ("David Soriano Gomez", "Soriano")
+    # The staff come after under their own heading and are nobody's players.
+    assert not any("Ruiz" in p.name for p in [*m.home_lineup.players, *m.home_lineup.bench])
+
+
+def test_an_incomplete_eleven_is_not_drawn():
+    m = _source(_pages(acta=_with_elevens(away=AWAY_XI[:10]))).fixture(FID)
+    assert m.home_lineup is not None and m.away_lineup is None
+
+
+def test_an_acta_without_elevens_is_still_a_match():
+    m = _source(_pages()).fixture(FID)
+    assert m.home_lineup is None and len(m.goals) == 5

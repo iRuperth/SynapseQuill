@@ -27,7 +27,10 @@ from .espn import (
     _card_victims,
     _goal_kind,
     _key_notes,
+    _lineups,
     _minute,
+    _missed_penalties,
+    _substitutions,
     _team_stats,
     _with_victim,
     merge_second_yellow,
@@ -69,9 +72,9 @@ def _base(slug: str) -> str:
 
 
 def _detail_from_summary(slug: str, event_id: str) -> dict:
-    """One ESPN summary fetch -> {goals, cards, stats, notes}. Goals and cards
-    carry the vivid play description / card reason; stats and notes power a
-    richer, still-factual narration."""
+    """One ESPN summary fetch -> {goals, cards, stats, notes, subs, missed_pens,
+    lineups}. Goals and cards carry the vivid play description / card reason;
+    the rest powers a richer, still-factual narration and the reel's scenes."""
     r = requests.get(f"{_base(slug)}/summary", params={"event": event_id}, timeout=20)
     r.raise_for_status()
     data = r.json()
@@ -96,7 +99,9 @@ def _detail_from_summary(slug: str, event_id: str) -> dict:
                               reason=_with_victim(_card_reason(ke.get("text")),
                                                   player, victims)))
     return {"goals": goals, "cards": merge_second_yellow(cards),
-            "stats": _team_stats(data), "notes": _key_notes(data)}
+            "stats": _team_stats(data), "notes": _key_notes(data),
+            "subs": _substitutions(data), "missed_pens": _missed_penalties(data),
+            "lineups": _lineups(data)}
 
 
 def enrich(cfg, match: Match) -> Match:
@@ -131,6 +136,16 @@ def enrich(cfg, match: Match) -> Match:
                         match.cards = detail["cards"]
                     match.stats = match.stats or detail["stats"]
                     match.notes = match.notes or detail["notes"]
+                    match.subs = match.subs or detail["subs"]
+                    match.missed_pens = match.missed_pens or detail["missed_pens"]
+                    # ESPN's "home" is this match's home only when it says so: a
+                    # neutral ground is listed either way round by different
+                    # providers, and the elevens must not change sides.
+                    home, away = detail["lineups"]
+                    if home and _norm(home.team) != _norm(match.home):
+                        home, away = away, home
+                    match.home_lineup = match.home_lineup or home
+                    match.away_lineup = match.away_lineup or away
                     return match
     except Exception:
         pass  # enrichment is best-effort; never break the pipeline

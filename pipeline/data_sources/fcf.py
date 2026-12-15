@@ -14,9 +14,11 @@ a Tercera Catalana video gets the same factual richness as a LaLiga one:
     · goals with minute, scorer and side      "36'  PLANAS ANTOLINEZ, CARLES  Gol"
     · own goals, credited to the side that gained them
     · cards with minute and colour            "55'  GOMEZ PEREIRA, GERARD  Amarilla"
+    · both starting elevens and benches, with shirt numbers ("Titulares")
     · kickoff, venue and both crests (the federation's own escut images)
-What it does NOT have is possession/shot statistics or a goal description, so
-the narration stays factual but leaner. Nor does it list cup ties: the results
+What it does NOT have is possession/shot statistics, a goal description or the
+substitutions (the second site has those, see fallback.py), so the narration
+stays factual but leaner. Nor does it list cup ties: the results
 page covers the league only, so a Copa Catalunya match reaches the channel
 through the backup source (ronin_digital.py), with its score and scorers but
 no names on the cards.
@@ -71,7 +73,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline.match_monitor import Card, Goal, Match
+from pipeline.lineups import rows_by_number
+from pipeline.match_monitor import Card, Goal, Lineup, Match, Player
 
 from . import cache
 from .base import FootballDataSource
@@ -283,6 +286,8 @@ class _Acta:
         self.has_timeline = False
         # (side, minute, raw name, label), side being "home" or "away".
         self.events: list[tuple[str, str, str, str]] = []
+        # Per side, home first: (starters, bench) as (shirt number, raw name).
+        self.squads: list[tuple[list, list]] = []
 
     @classmethod
     def parse(cls, doc: str) -> "_Acta":
@@ -330,7 +335,40 @@ class _Acta:
                     continue
                 name = " ".join(pieces[:at] + pieces[at + 1:])
                 acta.events.append((side, minute, name, pieces[at]))
+        acta.squads = [cls._squad(e) for e in root.iter()
+                       if e.tag == "div" and _fold(e.text()) == "titulares"]
         return acta
+
+    @staticmethod
+    def _squad(heading: "_El") -> tuple[list, list]:
+        """(starters, bench) of the side whose "Titulares" heading this is: the
+        blocks that follow it, each player a row of number then name. The staff
+        come after under their own heading and have no number."""
+        lists: dict[str, list] = {"titulares": [], "suplentes": []}
+        into = None
+        for el in heading.parent.elements():
+            title = _fold(el.text())
+            if title in lists:
+                into = lists[title]
+            elif title.startswith("cuerpo tecnico"):
+                into = None
+            elif into is not None:
+                for row in el.elements():
+                    pieces = row.strings()
+                    if len(pieces) >= 2 and pieces[0].isdigit():
+                        into.append((pieces[0], pieces[1]))
+        return lists["titulares"], lists["suplentes"]
+
+    def lineups(self, match: Match) -> tuple[Lineup | None, Lineup | None]:
+        """Both elevens, home first, each None unless all eleven are listed."""
+        sides: list[Lineup | None] = []
+        for team, (starters, bench) in zip((match.home, match.away), self.squads, strict=False):
+            first, rest = ([Player(name=_name(raw), label=_label(raw), number=n)
+                            for n, raw in listed] for listed in (starters, bench))
+            sides.append(Lineup(team=team, rows=rows_by_number(first), bench=rest)
+                         if len(first) == 11 else None)
+        sides += [None] * (2 - len(sides))
+        return sides[0], sides[1]
 
     # ------------------------------------------------------------------
     def goal_count(self) -> tuple[int, int]:
@@ -568,6 +606,7 @@ class FcfSource(FootballDataSource):
                   f"has changed, so {match.scoreline} is narrated without its goals")
         match.goals = acta.goals(match)
         match.cards = acta.cards(match)
+        match.home_lineup, match.away_lineup = acta.lineups(match)
         return match
 
 
@@ -679,3 +718,13 @@ def _name(raw: str) -> str:
     out = [w.capitalize() if (i == 0 or w.lower() not in small) else w.lower()
            for i, w in enumerate(words)]
     return " ".join(out)
+
+
+def _label(raw: str) -> str:
+    """'SORIANO GOMEZ, DAVID' -> 'Soriano', 'EL MENSSOURI CHAHMOUT, IMAD' ->
+    'El Menssouri': the first surname, for under a shirt on the pitch."""
+    surnames = _name((raw or "").partition(",")[0]).split()
+    for i, word in enumerate(surnames):
+        if word.lower() not in {"de", "la", "del", "los", "las", "el", "van", "der", "san"}:
+            return " ".join(surnames[:i + 1])
+    return " ".join(surnames)

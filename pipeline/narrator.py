@@ -13,7 +13,8 @@ import re
 from core import competitions
 from core.llm import call_llm, json_object
 
-from .match_monitor import Match
+from .lineups import Change, changes, formation_in_words
+from .match_monitor import Match, MissedPenalty
 from .wc_calendar import _phase_for
 
 _LANG_NAME = {
@@ -225,8 +226,49 @@ def _fmt_date(d: str) -> str:
     return d or ""
 
 
-def _facts_block(match: Match) -> str:
-    """Build a compact, unambiguous factual summary for the LLM."""
+_NOT_SCORED = {"saved": "SAVED", "woodwork": "hit the woodwork", "wide": "off target"}
+
+
+def _miss_line(p: MissedPenalty) -> str:
+    """A penalty that did not go in, as a fact of its own."""
+    how = _NOT_SCORED.get(p.outcome, "not scored")
+    if p.outcome == "saved" and p.keeper:
+        how += f" by {p.keeper}"
+    line = f"minute {p.minute}: PENALTY NOT SCORED — taken by {p.player} of {p.team}, {how}"
+    if p.description:
+        line += f" — how it happened (a FACT): {p.description}"
+    return line
+
+
+def _change_line(c: Change) -> str:
+    """One minute's substitutions: 'Espanyol: Pol Lozano comes ON for ...'."""
+    sides: dict[str, list[str]] = {}
+    for s in c.subs:
+        sides.setdefault(s.team, []).append(
+            f"{s.on} comes ON for {s.off}" + (" (who goes off injured)" if s.injury else ""))
+    told = "; ".join(f"{team}: {', '.join(who)}" for team, who in sides.items())
+    return f"minute {c.minute}: SUBSTITUTION — {told}"
+
+
+def _lineup_line(match: Match) -> str:
+    """What may be said of the starting elevens: the formations, when reported.
+    The names are on screen and not given here, so nobody reads out twenty-two
+    of them — nor anchors a goal's scene on its scorer's name in the opening."""
+    known = [x for x in (match.home_lineup, match.away_lineup) if x is not None]
+    if not known:
+        return ""
+    told = [f"{x.team} in a {x.formation} (say it in words: "
+            f"'{formation_in_words(x.formation)}')" if x.formation else
+            f"{x.team}, formation NOT known (never state one)" for x in known]
+    return f"Starting elevens, shown on screen during the opening (FACTS): {'; '.join(told)}."
+
+
+def _facts_block(match: Match, *, full: bool = False) -> str:
+    """Build a compact, unambiguous factual summary for the LLM.
+
+    `full` adds what only a whole-match narration has room to tell, the starting
+    elevens and the substitutions. A title, a social post or a twenty-second
+    digest segment is written without them."""
     lines = []
     if match.competition:
         lines.append(f"Competition: {match.competition}")
@@ -271,7 +313,7 @@ def _facts_block(match: Match) -> str:
     # ESPN description ('header from the centre of the box... Assisted by X')
     # and the card's reason ('a bad foul') are FACTS — surfaced here so the
     # narrator can be specific without inventing anything.
-    events = []
+    told: dict[int, str] = {}
     # The score each goal leaves, so the model never has to keep count. Left to
     # add them up itself it lost track in a long match: Rōnin FC 10-0 San
     # Lorenzo was narrated to a final "8-0" twice, and both were thrown out by
@@ -292,7 +334,7 @@ def _facts_block(match: Match) -> str:
         if g.description:
             line += f" — how it happened (a FACT, narrate the finish and any " \
                     f"assist exactly as stated): {g.description}"
-        events.append((_goal_min(g.minute), line))
+        told[id(g)] = line
     # Flag a SECOND-YELLOW sending-off so the narrator says "doble amarilla,
     # expulsado" instead of an ambiguous "segunda amarilla". The parser already
     # marks such a red with `second_yellow=True` (ESPN emits the booking as a
@@ -310,13 +352,27 @@ def _facts_block(match: Match) -> str:
             line += f" — reason (a FACT from the data, you MAY state it): {c.reason}"
         if c.color == "Yellow":
             seen_yellow.add(c.player)
-        events.append((_goal_min(c.minute), line))
+        told[id(c)] = line
 
-    if events:
-        events.sort(key=lambda e: e[0])
+    # The reel's scenes follow this same order, so it is asked of the timeline
+    # rather than worked out twice.
+    from .scene_timeline import events_in_order
+    events = []
+    for kind, ev in events_in_order(match):
+        if kind == "miss":
+            events.append(_miss_line(ev))
+        elif kind != "sub":
+            events.append(told[id(ev)])
+        elif full:
+            events.append(_change_line(ev))
+    if full and (elevens := _lineup_line(match)):
+        lines.append(elevens)
+
+    # Changes alone are not the match: a feed with a score, its substitutions
+    # and no scorer still has to be told as one whose goals are not known.
+    if match.goals or match.cards or match.missed_pens:
         lines.append("Match events in chronological order (narrate ALL of them, in this order):")
-        for _, line in events:
-            lines.append(f"  - {line}")
+        lines += [f"  - {line}" for line in events]
     elif not (match.home_goals or match.away_goals):
         lines.append("No goals or cards (0-0).")
     else:
@@ -342,6 +398,10 @@ def _facts_block(match: Match) -> str:
                      "woodwork, cards, substitutions, NOR ANY STATISTIC — no "
                      "possession percentage, no shot or corner count, no "
                      "figure of any kind that is not printed above.")
+    if events and not (match.goals or match.cards or match.missed_pens):
+        lines.append("Substitutions, in chronological order (FACTS, the only "
+                     "incidents known):")
+        lines += [f"  - {line}" for line in events]
 
     # Players remaining after red cards — stated as a FACT so the narrator never
     # has to do the arithmetic itself (it was saying "10 hombres" after TWO
@@ -446,16 +506,37 @@ _LENGTH = {
 def _event_count(match: Match) -> int:
     """Everything the narration must walk through one by one.
 
-    Notes count too, not just goals and cards: a penalty that was saved or
-    missed lives ONLY there ("Penalty saved. ... by David Soria"), the facts
-    block hands it to the narrator, and the guardrail judge expects to hear it.
-    Leaving notes out understated a card-heavy game with a penalty sequence by
-    a third, so it was given a budget for a much quieter match and kept dropping
-    the last few events."""
-    return len(match.goals) + len(match.cards) + len(match.notes or [])
+    Notes count too, not just goals and cards: how a penalty was won, or what
+    the VAR overturned, lives ONLY there, the facts block hands it to the
+    narrator, and the guardrail judge expects to hear it. Leaving notes out
+    understated a card-heavy game with a penalty sequence by a third, so it was
+    given a budget for a much quieter match and kept dropping the last few
+    events. The substitutions have a budget of their own, see _changes_length."""
+    return (len(match.goals) + len(match.cards) + len(match.notes or [])
+            + len(match.missed_pens))
+
+
+def _changes_length(match: Match) -> str:
+    """What the starting elevens and the changes add to the word target. Counted
+    apart from the events: ten substitutions, a normal league match, would push
+    every game into the longest tier and pad its goals."""
+    n = len(changes(match))
+    extra = []
+    if match.home_lineup or match.away_lineup:
+        extra.append("ONE sentence for the starting elevens")
+    if n:
+        extra.append(f"{n} short clause{'s' if n > 1 else ''} for the substitutions, one "
+                     "per minute listed, 8-20 words each")
+    return f" On top of that: {' and '.join(extra)}." if extra else ""
 
 
 def _length_for(match: Match, style: str) -> str:
+    """Word-length guidance, the elevens and the changes included."""
+    target = _base_length(match, style)
+    return target + _changes_length(match) if style == "full" else target
+
+
+def _base_length(match: Match, style: str) -> str:
     """Word-length guidance. The digest styles stay fixed (their duration is
     budgeted elsewhere), but the single-match reel scales with the number of
     events so a busy game has room to narrate every goal's origin, assist and
@@ -495,13 +576,48 @@ def _max_tokens_for(match: Match, style: str) -> int:
     if style != "full":
         return 700
     n = _event_count(match)
-    if n <= 4:
-        return 700
-    if n <= 8:
-        return 1000
-    if n <= 12:
-        return 1400
-    return 1900
+    base = 700 if n <= 4 else 1000 if n <= 8 else 1400 if n <= 12 else 1900
+    # ~60 tokens a clause: two names in and two out, with their accents, cost
+    # more than the words they count as.
+    extra = 60 * len(changes(match))
+    return base + extra + (80 if match.home_lineup or match.away_lineup else 0)
+
+
+def _extra_rules(match: Match, style: str) -> str:
+    """The narration rules for what only some matches have: starting elevens,
+    substitutions, a penalty that was not scored. Left out of the prompt when
+    the match has none, where they could only invite an invented one."""
+    rules = ""
+    if style == "full" and (match.home_lineup or match.away_lineup):
+        rules += (
+            "- STARTING ELEVENS: both are ON SCREEN right after your hook. Give them "
+            "ONE sentence there, before the first event, naming the two teams and — "
+            "only where the facts give it — each formation, in words and never in "
+            "digits (e.g. 'así salieron los dos onces: el Espanyol con un tres cuatro "
+            "dos uno y el Celta con un tres cuatro tres'). Where the formation is NOT "
+            "known say just that these are the two elevens ('estos son los onces "
+            "titulares de ambos equipos'). Do NOT read out the players.\n")
+    if style == "full" and match.subs:
+        rules += (
+            "- SUBSTITUTIONS: narrate EVERY one at its minute, saying who comes ON and "
+            "who goes OFF, in one quick clause per minute — all the changes of that "
+            "minute together, both teams' if both moved ('al 70 mueve el banquillo el "
+            "Espanyol: entran Jofre Carreras y Pol Lozano por Marcos Fernández y "
+            "Alejandro Santiago'). NEVER swap who comes on with who goes off. Vary the "
+            "verb: 'entra X por Y', 'X releva a Y', 'X deja su sitio a Y', 'refresca el "
+            "equipo con...'. Keep them brisk, a breath between the big moments: no "
+            "shouting, no reason for the change unless the facts say 'injured' ('se "
+            "marcha lesionado'), no opinion on the player.\n")
+    if match.missed_pens:
+        rules += (
+            "- PENALTY NOT SCORED: you MUST tell every one of them, it is as big a moment "
+            "as a goal. Build the tension — who steps up, the whole ground holding its "
+            "breath — and then say clearly that he does NOT score, exactly as the facts "
+            "put it: saved -> '¡lo detiene el portero!' (name the keeper when given), "
+            "woodwork -> '¡al palo!' / '¡al larguero!', off target -> '¡la manda fuera!' / "
+            "'¡se le va alta!'. Say 'penalti' and the taker's name in that sentence. It "
+            "is NOT a goal: never shout '¡GOOOL!' for it and never change the score.\n")
+    return rules
 
 
 def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
@@ -546,6 +662,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
     # from the real result so it never asks about a comeback/win/draw that did
     # not happen.
     comment_q = _comment_question(match)
+    extra_rules = _extra_rules(match, style)
     if style == "full":
         intro_outro = (
             "Structure the narration in THREE flowing parts (continuous spoken "
@@ -784,6 +901,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "— tie it to that penalty goal: 'X se ganó el penal tras ser derribado en "
         "el área', 'penal por la falta de Y dentro del área'. Keep who-did-what "
         "exactly as stated; never swap who drew it for who conceded it.\n"
+        f"{extra_rules}"
         "- NEVER read team names in parentheses. Say them naturally — e.g. "
         "'gol del Girona, obra de Germán Martínez' or 'amarilla para Casemiro, del Real Madrid', "
         "never 'Germán Martínez (Girona)'.\n"
@@ -819,7 +937,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
 
     user = (
         "Write the spoken highlight narration for this finished match:\n\n"
-        f"{_facts_block(match)}"
+        f"{_facts_block(match, full=style == 'full')}"
     )
 
     messages = [

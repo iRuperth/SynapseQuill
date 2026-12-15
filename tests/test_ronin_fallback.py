@@ -22,7 +22,7 @@ from core import competitions
 from pipeline.data_sources import fallback
 from pipeline.data_sources.base import FootballDataSource
 from pipeline.data_sources.fallback import FallbackSource
-from pipeline.match_monitor import Match
+from pipeline.match_monitor import Lineup, Match, Player, Sub
 
 DAY = "2026-09-20"          # Rōnin's first fixture of 2026/27, in Tercera
 OTHER = "2026-09-27"
@@ -243,3 +243,57 @@ def test_multi_club_competitions_keep_their_recap():
     match; switching it off for those would silently drop most of a cup round."""
     for reported in ("Spanish LALIGA", "UEFA Champions League", "Copa del Rey"):
         assert competitions.has_round_up(reported)
+
+
+# ── what the acta leaves out ─────────────────────────────────────────────
+def _xi(*players, bench=()):
+    """Eleven starters from (number, name, position) plus filler, and a bench."""
+    filler = [(str(n), f"Relleno {n}", "Defensa") for n in range(40, 51 - len(players))]
+    return Lineup("Rōnin FC", [[Player(name, name, n, pos) for n, name, pos in
+                                (*players, *filler)]],
+                  bench=[Player(name, name, n) for n, name in bench])
+
+
+def _both(acta_score=(2, 0)):
+    acta, site = _m("acta"), _m("site")
+    acta.home_goals, acta.away_goals = acta_score
+    acta.home_lineup = _xi(("20", "Sofian Louah Mhand Yamna", ""), ("25", "Daniel Perez Agudo", ""),
+                           bench=[("30", "Gerard Nolla i Salvans")])
+    for p in acta.home_lineup.players:
+        p.position = ""
+    site.home_lineup = _xi(("20", "S. Louah", "Delantera"), ("25", "Dani Pérez", "Portería"),
+                           bench=[("30", "G. Nolla")])
+    site.subs = [Sub("G. Nolla", "S. Louah", "Rōnin FC", "60")]
+    return acta, site
+
+
+def test_the_acta_takes_the_changes_from_the_backup_in_its_own_spelling():
+    """The goals say "Sofian Louah Mhand Yamna"; the change must not introduce
+    an "S. Louah" the viewer has never heard of."""
+    acta, site = _both()
+    m = _pair([acta], [site]).fixture("acta")
+    assert [(s.on, s.off, s.minute) for s in m.subs] == [
+        ("Gerard Nolla i Salvans", "Sofian Louah Mhand Yamna", "60")]
+    assert m.home_lineup.rows[0][0].name == "Daniel Perez Agudo"     # now known to keep goal
+    assert m.home_lineup.rows[-1][0].label == "S. Louah"
+
+
+def test_two_players_with_one_name_are_not_told_apart_by_guessing():
+    """PD Pajaril had two "A. Romanos" on the bench."""
+    acta, site = _both()
+    site.home_lineup.bench.append(Player("G. Nolla", "G. Nolla", "31"))
+    m = _pair([acta], [site]).fixture("acta")
+    assert m.subs[0].on == "G. Nolla"
+
+
+def test_a_different_result_on_the_same_day_lends_nothing():
+    acta, site = _both(acta_score=(3, 1))
+    assert _pair([acta], [site]).fixture("acta").subs == []
+
+
+def test_a_dead_backup_costs_the_changes_and_not_the_match():
+    acta, _ = _both()
+    pair = _pair([acta], [])
+    pair.backup.fixtures_on = lambda day=None: 1 / 0
+    m = pair.fixture("acta")
+    assert m is acta and m.subs == []

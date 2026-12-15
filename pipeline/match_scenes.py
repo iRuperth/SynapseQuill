@@ -1,8 +1,9 @@
 """
 match_scenes.py — draw a match reel as a run of broadcast scenes instead of one
-static screen: the result as a hook, a scene per goal (with a diagram of the
-shot drawn from ESPN's own description of it) and per card, the final whistle
-with the stats, and the league table with the call to action.
+static screen: the result as a hook, both starting elevens on a pitch, a scene
+per goal (with a diagram of the shot drawn from ESPN's own description of it),
+per card, per missed penalty and per minute with changes, the final whistle with
+the stats, and the league table with the call to action.
 
 When each scene is on screen is scene_timeline's job (the scenes follow the
 voice); this module only draws. Every frame is Pillow over the crowd backdrop,
@@ -12,7 +13,10 @@ Nothing drawn here goes beyond the data. The shot diagram shows the zone ESPN
 names and the corner it names, and is left out when the description is
 missing; card counts appear only when cards are on record, since a feed that
 carries no cards has not reported zero of them; the table appears only when
-espn.table_after has shown it to be the table right after this match.
+its source's table_after has shown it to be the table right after this match; an
+eleven whose formation nobody reported is laid out for reading and labelled so.
+The shirts are drawn, in each side's colour: there are no photographs of players
+here, because the channel has no right to any.
 
 Vertical (9:16) only: the 16:9 render keeps animated_graphics' single screen,
 whose proportions were tuned for that frame.
@@ -32,7 +36,8 @@ from core import competitions
 
 from . import goal_play
 from .animated_graphics import _team_abbr
-from .match_monitor import Card, Goal, Match
+from .lineups import Change, keeper_of
+from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
 from .scene_timeline import Scene, events_in_order, minute_num
 from .scoreline import credited_side, running_scores, side_of
 
@@ -51,6 +56,8 @@ EDGE = (255, 255, 255, 40)
 GRASS = ((20, 72, 44, 255), (25, 82, 51, 255))
 LINE = (236, 246, 240, 220)
 FOLLOW_RED = (214, 34, 34)
+ON_GREEN = (46, 204, 113)
+KEEPER = (58, 68, 96)               # a keeper's shirt: never the side's own colour
 
 # Vertical layout as fractions of the frame height. Everything sits below the
 # phone's status bar and above the captions (0.62), clear of the Shorts UI that
@@ -62,6 +69,8 @@ _PANEL_TOP, _PANEL_BOTTOM = 0.318, 0.603
 # A goal's panel runs closer to the captions (their glyphs start near 0.645):
 # every pixel of it goes to the pitch, the part people look at.
 _GOAL_PANEL_BOTTOM = 0.628
+# An eleven has no running score above it, so its pitch starts higher up.
+_XI_NAME_Y, _XI_TAG_Y, _XI_PANEL_TOP = 0.130, 0.170, 0.196
 
 _STAGE_ES = {
     "final": "FINAL", "semifinals": "SEMIFINALES",
@@ -242,6 +251,54 @@ def _panel_sprite(w: int, h: int, radius: int = 28, fill=PANEL, outline=EDGE) ->
     ImageDraw.Draw(img).rounded_rectangle([0, 0, w - 1, h - 1], radius=radius,
                                           fill=fill, outline=outline, width=2)
     return img
+
+
+@lru_cache(maxsize=128)
+def _shirt_sprite(number: str, color, size: int) -> Image.Image:
+    """A football shirt `size` px wide in the side's colour, with its number.
+    Drawn three times over and shrunk, so the slanted sleeves come out clean."""
+    k = 3
+    w, h = size * k, int(size * 0.94) * k
+    img = Image.new("RGBA", (w + 8 * k, h + 12 * k), (0, 0, 0, 0))
+    ox, oy = 4 * k, 3 * k
+
+    def pts(*points):
+        return [(ox + x * w, oy + y * h) for x, y in points]
+
+    body = pts((.30, .02), (.40, .09), (.60, .09), (.70, .02), (.99, .22), (.87, .46),
+               (.76, .39), (.76, .98), (.24, .98), (.24, .39), (.13, .46), (.01, .22))
+    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).polygon([(x, y + 5 * k) for x, y in body], fill=(0, 0, 0, 120))
+    img = Image.alpha_composite(img, shadow.filter(ImageFilter.GaussianBlur(3 * k)))
+    d = ImageDraw.Draw(img)
+    dark = _lum(color) < 0.55
+    edge = WHITE if dark else INK
+    d.polygon(body, fill=(*color, 255))
+    trim = _mix(color, WHITE if dark else INK, 0.35)
+    d.polygon(pts((.91, .36), (.87, .46), (.76, .39), (.76, .28)), fill=(*trim, 255))
+    d.polygon(pts((.09, .36), (.13, .46), (.24, .39), (.24, .28)), fill=(*trim, 255))
+    d.line([*body, body[0]], fill=(*edge, 255), width=max(2, int(size * 0.028)) * k,
+           joint="curve")
+    img = img.resize((img.width // k, img.height // k), Image.LANCZOS)
+    if number:
+        label = _text_sprite(number, "head", int(size * 0.44), edge)
+        img.alpha_composite(label, ((img.width - label.width) // 2,
+                                    int(3 + size * 0.94 * 0.53 - label.height / 2)))
+    return img
+
+
+@lru_cache(maxsize=16)
+def _arrow_sprite(up: bool, size: int) -> Image.Image:
+    """The substitution board's arrow in a disc: green up for who comes on, red
+    down for who goes off."""
+    k = 3
+    s = size * k
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([0, 0, s - 1, s - 1], fill=(*(ON_GREEN if up else RED), 255))
+    pts = [(.5, .2), (.78, .5), (.6, .5), (.6, .8), (.4, .8), (.4, .5), (.22, .5)]
+    d.polygon([(x * s, (y if up else 1 - y) * s) for x, y in pts], fill=WHITE)
+    return img.resize((size, size), Image.LANCZOS)
 
 
 _CREST_RAW: dict[str, Image.Image | None] = {}
@@ -994,7 +1051,7 @@ class ReelRenderer:
         self._edges = np.clip((r - 0.55) / 0.6, 0.0, 1.0) ** 1.6
         self._settled: tuple[int, Image.Image] | None = None
         self._follow_y = self.Y(0.56)
-        self._pitch_cache: dict[int, tuple] = {}
+        self._pitch_cache: dict[int | str, tuple] = {}
 
     # -- geometry helpers --
     def X(self, f: float) -> int:
@@ -1118,7 +1175,8 @@ class ReelRenderer:
 
     def _shake(self, t: float) -> tuple[float, float]:
         for sc in self.scenes:
-            hit = sc.impact if sc.kind in ("goal", "card") else None
+            post = sc.kind == "miss" and sc.event.outcome == "woodwork"
+            hit = sc.impact if sc.kind in ("goal", "card") or post else None
             if hit is not None and 0 <= t - hit < 0.35:
                 k = (1 - (t - hit) / 0.35) * 14
                 return k * math.sin(t * 95), k * math.cos(t * 77)
@@ -1231,8 +1289,12 @@ class ReelRenderer:
         return self._draw(sc, lt)
 
     def _settle_time(self, sc: Scene) -> float:
-        if sc.kind in ("goal", "card") and sc.impact is not None:
+        if sc.kind in ("goal", "card", "miss") and sc.impact is not None:
             return sc.impact - sc.start + 1.2
+        if sc.kind == "lineup":
+            return 1.6
+        if sc.kind == "sub":
+            return 0.8 + 0.12 * len(sc.event.subs)
         return {"hook": 1.4, "card": 0.9, "final": 2.6, "outro": 1.6}.get(sc.kind, 1.0)
 
     def _draw(self, sc: Scene, lt: float) -> Image.Image:
@@ -1243,6 +1305,12 @@ class ReelRenderer:
             self._goal(img, sc, lt)
         elif sc.kind == "card":
             self._card(img, sc, lt)
+        elif sc.kind == "lineup":
+            self._lineup(img, sc.lineup, lt)
+        elif sc.kind == "sub":
+            self._subs(img, sc, lt)
+        elif sc.kind == "miss":
+            self._miss(img, sc, lt)
         elif sc.kind == "final":
             self._final(img, lt)
         else:
@@ -1436,6 +1504,201 @@ class ReelRenderer:
                 a = _out(_p(lt, 0.7 + 0.1 * k, 0.35))
                 _blit(img, spr, x + spr.width / 2, self.Y(0.462) + (1 - a) * 24, alpha=a)
                 x += spr.width + gap
+
+    # -- starting elevens --
+    def _lineup(self, img: Image.Image, xi: Lineup, lt: float) -> None:
+        """One side's eleven on a whole pitch, attacking up the screen: a shirt
+        per player with his number and his name, in the rows of the formation.
+        Without a reported formation the same pitch says the places are only
+        approximate, because they are."""
+        color = self.acc(xi.team)
+        url = self.m.away_logo if side_of(self.m, xi.team) == self.m.away else self.m.home_logo
+        a = _out(_p(lt, 0.0, 0.35))
+        crest = 92
+        size = _fit(xi.team.upper(), "cond", 78, self.W * 0.70)
+        name = _text_sprite(xi.team.upper(), "cond", size, WHITE, shadow=True)
+        x = (self.W - crest - 18 - name.width) / 2
+        y = self.Y(_XI_NAME_Y)
+        _blit(img, _crest_sprite(url, crest, xi.team, color), x + crest / 2 - (1 - a) * 60, y,
+              alpha=a)
+        _blit(img, name, x + crest + 18 + (1 - a) * 60, y + 4, alpha=a, anchor="l")
+        q = _back(_p(lt, 0.15, 0.35))
+        tag = f"ONCE INICIAL  ·  {xi.formation}" if xi.formation else "ONCE INICIAL"
+        _blit(img, _pill_sprite(tag, "cond", 42, INK, (*GOLD, 255), pad_x=26, pad_y=8),
+              self.W / 2, self.Y(_XI_TAG_Y), alpha=min(1.0, q * 1.5), scale=q)
+
+        x0, y0, x1, y1 = self._panel(img, lt, top=_XI_PANEL_TOP, bottom=_GOAL_PANEL_BOTTOM)
+        w, h = x1 - x0 - 20, y1 - y0 - 20
+        base, pitch, mask = self._xi_pitch((w, h))
+        view = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        view.paste(base, (0, 0), mask)
+        rise = (1 - _out(_p(lt, 0.05, 0.35))) * 60
+        _blit(img, view, (x0 + x1) / 2, (y0 + y1) / 2 + rise, alpha=_out(_p(lt, 0.05, 0.35)))
+
+        keeper = keeper_of(xi)
+        # Rows evenly spaced from the goal they defend to the edge of the other
+        # box: the shirt and, under it, the name on a dark plate, because the
+        # lines of the pitch run straight through the text otherwise.
+        top, bottom = pitch(0, 13.0)[1], h - 14
+        gap = (bottom - top) / len(xi.rows)
+        shirt = int(min(104, gap * 0.58))
+        text = int(min(36, gap * 0.23))
+        slots = []
+        for r, row in enumerate(xi.rows):
+            sy = bottom - gap * (r + 1) + shirt / 2
+            # How wide the pitch is at that height on the screen.
+            depth = next(d for d in range(105, -1, -1) if pitch(0, d)[1] <= sy or d == 0)
+            half = {1: 0.0, 2: 12.5, 3: 21.0, 4: 27.5}.get(len(row), 29.0)
+            step = 2 * half / (len(row) - 1) if len(row) > 1 else 0.0
+            room = min(pitch.scale(depth) * (step or 30.0) - 26, w * 0.42)
+            slots += [(p, x0 + 10 + pitch(-half + step * i, depth)[0], y0 + 10 + sy, room)
+                      for i, p in enumerate(row)]
+        # One size for the whole eleven; only a name too long for it goes below.
+        size = max(26, min(_fit(p.label or p.name, "cond", text, room) for p, _, _, room in slots))
+        for k, (p, px, py, room) in enumerate(slots):
+            q = _back(_p(lt, 0.30 + 0.07 * k, 0.32))
+            if q <= 0.02:
+                continue
+            kit = KEEPER if p is keeper else color
+            _blit(img, _shirt_sprite(p.number, kit, shirt), px, py, alpha=min(1.0, q * 1.5),
+                  scale=q)
+            label = p.label or p.name
+            plate = _pill_sprite(label, "cond", _fit(label, "cond", size, room, floor=20), WHITE,
+                                 (8, 12, 24, 178), pad_x=11, pad_y=2)
+            _blit(img, plate, px, py + shirt * 0.5 + plate.height * 0.5 + 2, alpha=min(1.0, q))
+        if not xi.formation:
+            _blit(img, _text_sprite("Posiciones orientativas", "cond", 28, (214, 226, 220)),
+                  x0 + 32, y0 + 36, alpha=0.9 * _out(_p(lt, 0.6, 0.4)), anchor="l")
+
+    def _xi_pitch(self, size):
+        """The whole pitch the elevens stand on, built once for both sides."""
+        if "xi" not in self._pitch_cache:
+            base, pitch = _pitch_base((0, 0, *size), 105.0)
+            mask = Image.new("L", base.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, base.width - 1, base.height - 1],
+                                                   radius=20, fill=255)
+            self._pitch_cache["xi"] = (base, pitch, mask)
+        return self._pitch_cache["xi"]
+
+    # -- substitutions --
+    def _subs(self, img: Image.Image, sc: Scene, lt: float) -> None:
+        """One minute's changes, both sides on one card: who comes on over who
+        goes off, beside his club's crest."""
+        c: Change = sc.event
+        self._scorebug(img, sc.score_before, lt)
+        self._headline(img, "CAMBIO" if len(c.subs) == 1 else "CAMBIOS", ON_GREEN, lt, size=124,
+                       pop_at=0.05)
+        a = _out(_p(lt, 0.12, 0.35))
+        _blit(img, _text_sprite(f"MINUTO {str(c.minute).replace('+', ' + ')}", "cond", 54, WHITE,
+                                shadow=True), self.W / 2, self.Y(_NAME_Y), alpha=a)
+
+        top, room = 0.292, self.Y(_GOAL_PANEL_BOTTOM) - self.Y(0.292)
+        n = len(c.subs)
+        row_h = min(184, (room - 36) // n)
+        y0 = self.Y(top)
+        x0, x1 = self.X(0.045), self.X(0.955)
+        height = int(row_h * n + 36)
+        q = _out(_p(lt, 0.05, 0.35))
+        _blit(img, _panel_sprite(x1 - x0, height), (x0 + x1) / 2, y0 + height / 2 + (1 - q) * 60,
+              alpha=q)
+        crest = int(min(118, row_h * 0.70))
+        big, small = int(min(68, row_h * 0.42)), int(min(50, row_h * 0.33))
+        tx = x0 + 28 + crest + 30
+        for k, s in enumerate(c.subs):
+            q = _out(_p(lt, 0.25 + 0.12 * k, 0.3))
+            if q <= 0:
+                continue
+            cy = y0 + 18 + row_h * (k + 0.5)
+            slide = (1 - q) * 70
+            team = side_of(self.m, s.team) or s.team
+            url = self.m.away_logo if team == self.m.away else self.m.home_logo
+            _blit(img, _crest_sprite(url, crest, team, self.acc(s.team)),
+                  x0 + 28 + crest / 2, cy, alpha=q)
+            if k:
+                line = Image.new("RGBA", (x1 - x0 - 56, 2), (255, 255, 255, 34))
+                _blit(img, line, (x0 + x1) / 2, cy - row_h / 2, alpha=q)
+            for up, who, size, dy, col in ((True, s.on, big, -row_h * 0.20, WHITE),
+                                           (False, s.off, small, row_h * 0.23, MUTED)):
+                _blit(img, _arrow_sprite(up, int(size * 0.86)), tx + size * 0.43 + slide, cy + dy,
+                      alpha=q)
+                label = who + (" (lesión)" if s.injury and not up else "")
+                fit = _fit(label, "cond", size, x1 - tx - size - 40)
+                _blit(img, _text_sprite(label, "cond", fit, col), tx + size + 14 + slide,
+                      cy + dy + 2, alpha=q, anchor="l")
+
+    # -- a penalty that was not scored --
+    def _miss(self, img: Image.Image, sc: Scene, lt: float) -> None:
+        """Built like a goal and ending the other way: the run-up, the shot, and
+        on the narrator's word the ball is stopped, or flies off. The score does
+        not move and nothing flashes."""
+        p: MissedPenalty = sc.event
+        it = lt - (sc.impact - sc.start)
+        color = self.acc(p.team)
+        self._scorebug(img, sc.score_before, lt)
+        play = goal_play.parse_miss(p.description)
+        bar = play.where == "Al larguero"
+        if it >= 0:
+            text = {"saved": "¡PENALTI PARADO!",
+                    "woodwork": "¡AL LARGUERO!" if bar else "¡AL PALO!"}.get(
+                        p.outcome, "¡PENALTI FALLADO!")
+            self._headline(img, text, RED, it, size=124)
+        else:
+            self._headline(img, _minute_label(p.minute), color, lt, size=140, pop_at=0.05)
+        self._names(img, p.player, f"{p.team}  ·  {_minute_label(p.minute)}  ·  penalti", color, lt)
+
+        x0, y0, x1, y1 = self._panel(img, lt, bottom=_GOAL_PANEL_BOTTOM)
+        labels = [goal_play.BODY_ES.get(play.body or ""), play.where if it >= 0 else ""]
+        chips = [lab for lab in labels if lab]
+        foot = f"Parada de {p.keeper}" if p.keeper and it >= 0 else ""
+        box = (x0 + 14, y0 + 14, x1 - 14, y1 - 26 - 52 - (44 if p.keeper else 0))
+        size = (box[2] - box[0], box[3] - box[1])
+        key = id(sc)
+        if key not in self._pitch_cache:
+            # Headroom over the bar, for the one that goes into the stand.
+            base, pitch = _pitch_base((0, 64, *size), 24.0, [(0.0, 11.0)])
+            mask = Image.new("L", base.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, base.width - 1, base.height - 1],
+                                                   radius=20, fill=255)
+            self._pitch_cache[key] = (base, pitch, mask)
+        base, pitch, mask = self._pitch_cache[key]
+        layer = base.copy()
+        target = play.target or (0.0, 0.34)
+        shot = _Shot(start=(0.0, 11.0), target=target, zone="penalty")
+        legs = _legs(shot)
+        starts, durs = _schedule(legs, sc.impact - sc.start, None)
+        if play.target is None:
+            # Not stated where it went: the ball waits on its spot, undrawn.
+            it_ball = min(it, starts[0] - 0.01)
+        else:
+            it_ball = min(it, -0.001)           # never reaches "in the net"
+        _draw_shot(layer, pitch, shot, color, lt, it_ball, legs, starts, durs, set())
+        if it >= 0:
+            bx, by, bz = legs[-1].at(1.0) if play.target else (0.0, 11.0, 0.0)
+            cx, cy = pitch(bx, by, bz)
+            mark = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(mark)
+            for k in range(2):
+                q = _p(it, k * 0.12, 0.7)
+                if 0 < q < 1:
+                    r = 30 + 90 * q
+                    d.ellipse([cx - r, cy - r, cx + r, cy + r],
+                              outline=(*RED, int(230 * (1 - q))), width=5)
+            q = _back(_p(it, 0.0, 0.25))
+            r = 30 * max(q, 0.01)
+            for sign in (-1, 1):
+                for wide, col in ((20, INK), (12, RED)):
+                    d.line([cx - r, cy - sign * r, cx + r, cy + sign * r], fill=(*col, 255),
+                           width=wide)
+            layer.alpha_composite(mark)
+        view = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+        view.paste(layer, (0, 0), mask)
+        a = _out(_p(lt, 0.05, 0.35))
+        _blit(img, view, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2 + (1 - a) * 60, alpha=a)
+        if chips:
+            self._chips(img, [chips], box[3] + 36, lt, 0.45, color)
+        if foot:
+            _blit(img, _text_sprite(foot, "cond", _fit(foot, "cond", 34, self.W * 0.84), MUTED),
+                  self.W / 2, y1 - 30, alpha=_out(_p(it, 0.2, 0.35)))
 
     # -- goal --
     def _goal(self, img: Image.Image, sc: Scene, lt: float) -> None:
@@ -1688,33 +1951,31 @@ class ReelRenderer:
             _blit(img, _text_sprite(f"PENALTIS  {m.home_pens}-{m.away_pens}", "cond", 40, GOLD),
                   W / 2, cy + 98, alpha=q)
 
-        # Scorers (and sendings-off) under each side, like a TV final card.
+        # Every scorer (and sending-off) under each side, like a TV final card: a
+        # line per player with all his minutes, and nobody folded into a "+5
+        # más" — the 10-0 of Rōnin FC hid half its goals behind one.
         cols = {m.home: [], m.away: []}
-        for g in sorted(m.goals, key=lambda g: minute_num(g.minute)):
-            own = "own" in (g.kind or "").lower()
-            side = self._goal_side(g)
-            tag = " (p.p.)" if own else " (pen.)" if "pen" in (g.kind or "").lower() else ""
+        for side, icon, text in self._final_lines():
             if side in cols:
-                cols[side].append(("ball", f"{_short_name(g.player)}{tag} {_minute_label(g.minute)}"))
-        for c in m.cards:
-            side = side_of(m, c.team)
-            if c.color == "Red" and side in cols:
-                cols[side].append(("red", f"{_short_name(c.player)} {_minute_label(c.minute)}"))
+                cols[side].append((icon, text))
+        stats = self._stat_rows()
         top = self.Y(0.262)
-        line_h = 46
-        rows = 0
+        rows = max(len(items) for items in cols.values())
+        # The statistics keep their place under the list, so a long list gets
+        # tighter lines instead of pushing them off the card; with none (the
+        # Catalan tiers) the list has the card to itself and reads larger.
+        room = self.Y(_PANEL_BOTTOM) - top - (40 + 58 * len(stats) if stats else 0)
+        line_h = min(46 if stats else 62, room / max(rows, 1))
+        text_size = int(34 * line_h / 46)
+        alone = min(len(items) for items in cols.values()) == 0
         for side, fx, anchor in ((m.home, 0.06, "l"), (m.away, 0.94, "r")):
-            items = cols[side]
-            if len(items) > 6:
-                items = items[:5] + [("", f"+{len(items) - 5} más")]
-            rows = max(rows, len(items))
-            for k, (icon, text) in enumerate(items):
+            for k, (icon, text) in enumerate(cols[side]):
                 q = _out(_p(lt, 0.35 + 0.07 * k, 0.3))
-                spr = _pill_sprite(text, "cond", 34, WHITE, (0, 0, 0, 0), pad_x=0, pad_y=2,
-                                   icon=icon) if icon else _text_sprite(text, "cond", 34, MUTED)
+                fit = _fit(text, "cond", text_size, W * (0.80 if alone else 0.39), floor=20)
+                spr = _pill_sprite(text, "cond", fit, WHITE, (0, 0, 0, 0), pad_x=0, pad_y=2,
+                                   icon=icon)
                 _blit(img, spr, self.X(fx), top + k * line_h, alpha=q, anchor=anchor)
 
-        stats = self._stat_rows()
         if stats:
             p_top = top + max(rows, 1) * line_h + 10
             row_h = min(86, (self.Y(_PANEL_BOTTOM) - p_top - 30) / len(stats))
@@ -1727,6 +1988,23 @@ class ReelRenderer:
                 for k, (label, hv, av, hs, as_) in enumerate(stats):
                     self._stat_row(img, label, hv, av, hs, as_,
                                    p_top + 18 + k * row_h, row_h, lt, 0.7 + 0.15 * k)
+
+    def _final_lines(self) -> list[tuple[str | None, str, str]]:
+        """(side, icon, text) for the final card, in the order of each player's
+        first goal: "G. Nolla 12', 24', 39'". An own goal is a line of its own,
+        under the side it counts for, apart from any he scored at the right end."""
+        m = self.m
+        by: dict[tuple, list[str]] = {}
+        for g in sorted(m.goals, key=lambda g: minute_num(g.minute)):
+            own = "own" in (g.kind or "").lower()
+            tag = " p.p." if own else " pen." if "pen" in (g.kind or "").lower() else ""
+            by.setdefault((self._goal_side(g), g.player, own), []).append(
+                f"{_minute_label(g.minute)}{tag}")
+        lines = [(side, "ball", f"{_short_name(player)} {', '.join(minutes)}")
+                 for (side, player, _own), minutes in by.items()]
+        return lines + [(side_of(m, c.team), "red",
+                         f"{_short_name(c.player)} {_minute_label(c.minute)}")
+                        for c in m.cards if c.color == "Red"]
 
     def _stat_rows(self):
         st = self.m.stats or {}

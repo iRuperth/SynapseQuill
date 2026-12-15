@@ -2,8 +2,9 @@
 scene_timeline.py — decide WHEN each scene of a match reel is on screen, from
 the narration's own word timings.
 
-A reel is a sequence of scenes: a hook with the result, one scene per goal and
-per card, a final-whistle scene with the stats, and a closing call to action.
+A reel is a sequence of scenes: a hook with the result, both starting elevens,
+one scene per goal, per card, per missed penalty and per minute with changes, a
+final-whistle scene with the stats, and a closing call to action.
 They must change when the VOICE gets there. A goal card that lands ten seconds
 before the narrator reaches the goal, or long after he has moved on, is worse
 than no card at all, and the old single screen revealed its rows at even
@@ -25,25 +26,33 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from .match_monitor import Card, Goal, Match
+from .lineups import Change, changes
+from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
 from .scoreline import running_scores
 
 
 @dataclass
 class Scene:
-    kind: str                                 # hook | goal | card | final | outro
+    kind: str          # hook | lineup | goal | card | miss | sub | final | outro
     start: float
     end: float
-    event: Goal | Card | None = None
-    impact: float | None = None               # goal: ball in the net; red card: shown
+    event: Goal | Card | MissedPenalty | Change | None = None
+    impact: float | None = None               # goal: ball in the net; red card:
+    #                                           shown; miss: saved, or off target
     score_before: tuple[int, int] | None = None   # scorebug before the impact
     score_after: tuple[int, int] | None = None    # ... and from the impact on
     pass_at: float | None = None              # goal: when the voice names the assister
+    lineup: Lineup | None = None              # lineup: whose eleven it shows
 
 
 # Shortest time each kind of scene stays up: long enough to read, short enough
 # that a busy match still fits. Scaled down together when a reel is too short.
-_MIN = {"hook": 2.2, "goal": 2.0, "card": 1.6, "final": 3.0, "outro": 3.0}
+_MIN = {"hook": 2.2, "lineup": 1.5, "goal": 2.0, "card": 1.6, "miss": 2.0, "sub": 1.4,
+        "final": 3.0, "outro": 3.0}
+# What each eleven gets when the opening leaves room for it, and what a change
+# the voice skipped gets on screen, after the goal before it has had its own.
+_LINEUP_GOOD = 2.6
+_UNSAID_SUB, _AFTER_EVENT = 1.8, 4.5
 
 # The scene appears this long before the player's name is spoken, so the graphic
 # and the voice arrive together rather than the graphic trailing.
@@ -66,6 +75,20 @@ _CARD_WORDS = {"amarilla", "amarillas", "amarillo", "roja", "rojas", "tarjeta",
 _ASSIST_CUES = {"asistencia", "asistencias", "servido", "servida", "habilitado",
                 "habilitada", "pase", "centro", "envio", "peinazo", "filtrado",
                 "dejada", "regalo"}
+_SUB_WORDS = {"cambio", "cambios", "entra", "entran", "entro", "entraron", "ingresa",
+              "ingresan", "sale", "salen", "salio", "sustituye", "sustituyen",
+              "sustituyo", "sustitucion", "sustituciones", "sustituido", "releva",
+              "relevo", "relevos", "reemplaza", "reemplazo", "refresco", "refresca",
+              "banquillo", "retira", "marcha", "lugar", "sitio"}
+# How a missed penalty is told: "se la para", "al palo", "la manda fuera".
+_MISS_WORDS = {"falla", "fallo", "fallado", "parada", "paradon", "detiene",
+               "detuvo", "ataja", "atajo", "atajada", "palo", "poste", "larguero",
+               "travesano", "madera", "fuera", "arriba", "alto", "alta", "nubes",
+               "desvia", "desperdicia", "perdona", "erra", "yerra", "marra"}
+_PEN_WORDS = {"penal", "penalti", "penalty", "once", "lanzamiento"}
+# Where the narrator turns to the starting elevens.
+_LINEUP_WORDS = {"once", "onces", "alineacion", "alineaciones", "titulares", "titular",
+                 "formacion", "formaciones", "dibujo", "esquema", "sistema", "inicio"}
 _FINAL_WORDS = {"termina", "termino", "terminado", "finaliza", "finalizo",
                 "acaba", "acabo", "concluye", "concluyo", "pitido", "pitazo",
                 "silbatazo", "final"}
@@ -107,13 +130,37 @@ def minute_num(minute: str) -> int:
         return 999
 
 
-def events_in_order(match: Match) -> list[tuple[str, Goal | Card]]:
-    """Goals and cards in the order the narrator is given them (and so narrates
-    them): goals first, then cards, stably sorted by minute."""
-    events: list[tuple[str, Goal | Card]] = [("goal", g) for g in match.goals]
+def minute_key(minute: str) -> tuple[int, int]:
+    """'90+4' -> (90, 4), so stoppage time is in order too; '23' -> (23, 0)."""
+    base, _, extra = str(minute).replace("'", "").partition("+")
+    return minute_num(base), int(extra) if extra.strip().isdigit() else 0
+
+
+def events_in_order(match: Match) -> list[tuple[str, Goal | Card | MissedPenalty | Change]]:
+    """Goals, cards, missed penalties and changes in the order the narrator is
+    given them (and so narrates them): goals first, then cards, stably sorted by
+    minute, and each missed penalty and change slotted in after whatever had
+    happened by then, added time included. A change filed at exactly 45 is the
+    half-time one — ESPN stamps it so — and goes after the first half's added
+    time."""
+    events: list[tuple[str, Goal | Card | MissedPenalty | Change]] = \
+        [("goal", g) for g in match.goals]
     events += [("card", c) for c in sorted(match.cards, key=lambda c: minute_num(c.minute))]
     events.sort(key=lambda e: minute_num(e[1].minute))
+
+    later = [(minute_key(p.minute), "miss", p) for p in match.missed_pens]
+    later += [((45, 99) if str(c.minute) == "45" else minute_key(c.minute), "sub", c)
+              for c in changes(match)]
+    for when, kind, ev in sorted(later, key=lambda x: x[0]):
+        at = next((i + 1 for i in range(len(events) - 1, -1, -1)
+                   if events[i][0] in ("miss", "sub") or minute_key(events[i][1].minute) <= when),
+                  0)
+        events.insert(at, (kind, ev))
     return events
+
+
+def _names(ev) -> list[str]:
+    return ev.names if isinstance(ev, Change) else [ev.player]
 
 
 def _align(events, toks: list[str]) -> list[int | None]:
@@ -122,7 +169,7 @@ def _align(events, toks: list[str]) -> list[int | None]:
     a few mentions each)."""
     cands = []
     for kind, ev in events:
-        keys = _name_keys(ev.player)
+        keys = [k for name in _names(ev) for k in _name_keys(name)]
         minute = str(minute_num(ev.minute))
         found = []
         for i, tk in enumerate(toks):
@@ -139,6 +186,24 @@ def _align(events, toks: list[str]) -> list[int | None]:
                 score += 1.0
             if kind == "card" and any(w in _CARD_WORDS for w in window):
                 score += 1.0
+            if kind == "miss" and any(w in _MISS_WORDS or w in _PEN_WORDS for w in window):
+                score += 1.0
+            # "entra Louah por Nolla" is the change, whoever of the two scored.
+            changing = any(w in _SUB_WORDS for w in toks[max(0, i - 4): i + 3])
+            if kind == "sub":
+                # The names of a change come in a cluster, and the card belongs
+                # at its START: the mention with the most of the others still
+                # to come wins, not whichever happens to sit by "entra".
+                ahead = toks[i: i + 8 + 5 * len(ev.names)]
+                told = sum(any(_hit(w, k) for w in ahead if w for k in _name_keys(name))
+                           for name in ev.names)
+                # One of its names alone, with no word for a change by it, is
+                # that player doing something else ("marca el recién salido").
+                if told < 2 and not changing:
+                    continue
+                score += 1.5 * told / len(ev.names) - 0.5 + (0.3 if changing else 0.0)
+            elif changing:
+                score -= 0.6
             if minute in toks[max(0, i - 10): i + 7]:
                 score += 0.5
             # "tras la asistencia de Arda Güler" is Güler setting up someone
@@ -226,6 +291,41 @@ def _settle(kinds: list[str], wanted: list[float], total: float) -> list[float]:
     return starts
 
 
+def _place_unsaid_changes(events, wanted: list[float | None], t_final: float) -> None:
+    """Give a change the voice never mentions a short card right before whatever
+    comes next, when the event before it has had its time; otherwise leave it
+    out (its slot stays None). Spreading it evenly, as a goal is, would cut a
+    goal's scene while the voice is still telling it."""
+    i = 0
+    while i < len(events):
+        if wanted[i] is not None or events[i][0] != "sub":
+            i += 1
+            continue
+        j = i
+        while j < len(events) and wanted[j] is None and events[j][0] == "sub":
+            j += 1
+        prev = next((wanted[k] for k in range(i - 1, -1, -1) if wanted[k] is not None),
+                    _MIN["hook"])
+        nxt = next((wanted[k] for k in range(j, len(events)) if wanted[k] is not None), t_final)
+        n = j - i
+        if nxt - prev >= _AFTER_EVENT + n * _UNSAID_SUB:
+            for k in range(i, j):
+                wanted[k] = nxt - (j - k) * _UNSAID_SUB
+        i = j
+
+
+def _lineup_start(words: list[dict], toks: list[str], times: list[float],
+                  before: int, until: float) -> float | None:
+    """When the elevens come up: as the voice turns to them, or straight after
+    the hook when it does not, and early enough for both to be read before
+    `until`, where the match itself begins. None when there is no such room."""
+    if until - _MIN["hook"] < 2 * _MIN["lineup"]:
+        return None
+    said = next((i for i in range(min(before, len(toks))) if toks[i] in _LINEUP_WORDS), None)
+    t = times[_sentence_start(words, said)] - _PRE_ROLL if said is not None else _MIN["hook"] + 0.4
+    return max(_MIN["hook"], min(t, until - 2 * _LINEUP_GOOD))
+
+
 def build(match: Match, subtitles: list[dict], total: float, *,
           lead: float = 0.0) -> list[Scene]:
     """The scenes of a match reel, in order, covering 0..total seconds.
@@ -308,6 +408,13 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                     [j for j in range(pos + 1, min(nxt, pos + 40)) if toks[j] in _GOAL_WORDS]
                 if ahead:
                     impact = times[ahead[0]]
+        if kind == "miss":
+            # The ball is stopped, or flies off, on the word that says so.
+            nxt = next((p for p in picks[e + 1:] if p is not None), len(toks))
+            said = [j for j in range(max(prev + 1, pos - 6), min(nxt, pos + 30))
+                    if toks[j] in _MISS_WORDS]
+            if said:
+                impact = times[said[0]]
         if kind == "card" and ev.color == "Red":
             nxt = next((p for p in picks[e + 1:] if p is not None), len(toks))
             said = [j for j in range(max(prev + 1, pos - 10), min(nxt, pos + 12))
@@ -329,26 +436,42 @@ def build(match: Match, subtitles: list[dict], total: float, *,
         impacts.append(impact)
         passes.append(pass_at)
 
-    # Unnamed events are spread evenly between the neighbours that were found.
+    # Unnamed goals and cards are spread evenly between the neighbours that were
+    # found; unnamed changes only go where they take nothing from them.
     lo, hi = _MIN["hook"], t_final
     known = [(i, t) for i, t in enumerate(wanted) if t is not None]
     for i, t in enumerate(wanted):
-        if t is not None:
+        if t is not None or events[i][0] == "sub":
             continue
         prev = max(((j, v) for j, v in known if j < i), default=(-1, lo))
         nxt = min(((j, v) for j, v in known if j > i), default=(len(wanted), hi))
         frac = (i - prev[0]) / (nxt[0] - prev[0])
         wanted[i] = prev[1] + (nxt[1] - prev[1]) * frac
 
-    kinds = ["hook"] + [k for k, _ in events] + ["final", "outro"]
-    starts = _settle(kinds, [0.0, *wanted, t_final, t_cta], total)
+    _place_unsaid_changes(events, wanted, t_final)
+    shown = [e for e in range(len(events)) if wanted[e] is not None]
+
+    # The elevens go between the hook and the first thing that happens.
+    elevens = [x for x in (match.home_lineup, match.away_lineup) if x is not None]
+    first = wanted[shown[0]] if shown else t_final
+    t_xi = _lineup_start(words, toks, times, anchored[0] if anchored else len(toks),
+                         first) if elevens else None
+    if t_xi is None:
+        elevens = []
+    xi_at = [t_xi + (first - t_xi) * k / len(elevens) for k in range(len(elevens))]
+
+    kinds = (["hook"] + ["lineup"] * len(elevens) + [events[e][0] for e in shown]
+             + ["final", "outro"])
+    starts = _settle(kinds, [0.0, *xi_at, *(wanted[e] for e in shown), t_final, t_cta], total)
     ends = starts[1:] + [total]
 
     scenes = []
     for i, kind in enumerate(kinds):
         scene = Scene(kind=kind, start=starts[i], end=ends[i])
-        if 0 < i <= len(events):
-            e = i - 1
+        if kind == "lineup":
+            scene.lineup = elevens[i - 1]
+        elif 0 < i <= len(elevens) + len(shown):
+            e = shown[i - 1 - len(elevens)]
             scene.event = events[e][1]
             if scores is not None:
                 scene.score_before, scene.score_after = scores[e]
@@ -360,6 +483,12 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                 scene.impact = max(scene.start + min(0.7, dur * 0.4), hit)
                 if passes[e] is not None and scene.start <= passes[e] < scene.impact:
                     scene.pass_at = passes[e]
+            elif kind == "miss":
+                dur = scene.end - scene.start
+                hit = impacts[e]
+                if hit is None or not (scene.start + 0.8 <= hit <= scene.end - 0.6):
+                    hit = scene.start + min(1.5, 0.45 * dur)
+                scene.impact = hit
             elif kind == "card" and scene.event.color == "Red":
                 # The red lands on "roja"/"expulsado", like a goal on its shout.
                 dur = scene.end - scene.start

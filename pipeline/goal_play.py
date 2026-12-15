@@ -135,6 +135,53 @@ def parse(description: str, kind: str = "") -> GoalPlay:
                     assist_type=assist_type, situation=situation)
 
 
+# ── A penalty that was not scored ───────────────────────────────────────
+# Where the ball went, as (u, v) on the goal mouth: u across it, -1 the left
+# post and 1 the right as the taker sees them, v up from the grass, 1 the bar.
+_SAVED_AT = {"bottom_left": (-0.72, 0.18), "bottom_right": (0.72, 0.18),
+             "top_left": (-0.74, 0.78), "top_right": (0.74, 0.78),
+             "centre": (0.0, 0.34), "high_centre": (0.0, 0.8)}
+_MISS_PLACE = re.compile(rf"saved in the\s+({_PLACEMENT_RE}|top centre of the goal)",
+                         re.IGNORECASE)
+_MISS_POST = re.compile(r"hits the (left post|right post|bar|crossbar)", re.IGNORECASE)
+_MISS_SIDE = re.compile(r"misses to the (left|right)", re.IGNORECASE)
+_MISS_HIGH = re.compile(r"too high", re.IGNORECASE)
+_MISS_FOOT = re.compile(r"\b(right|left) footed shot", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class MissPlay:
+    """What the description states about a penalty that did not go in."""
+    target: tuple[float, float] | None = None   # None = it does not say where
+    body: str | None = None                     # "right" | "left"
+    where: str = ""                             # on-screen Spanish
+
+
+def parse_miss(description: str) -> MissPlay:
+    """Read ESPN's sentence for a saved or missed penalty. Like parse(), what it
+    does not state stays unset."""
+    text = " ".join((description or "").split())
+    foot = _MISS_FOOT.search(text)
+    body = foot.group(1).lower() if foot else None
+    if m := _MISS_PLACE.search(text):
+        key = _PLACEMENTS.get(m.group(1).lower(), "high_centre")
+        return MissPlay(_SAVED_AT[key], body, PLACEMENT_ES[key])
+    if m := _MISS_POST.search(text):
+        part = m.group(1).lower()
+        if "post" not in part:
+            return MissPlay((0.12, 1.0), body, "Al larguero")
+        left = part.startswith("left")
+        return MissPlay((-1.0 if left else 1.0, 0.42), body,
+                        f"Al palo {'izquierdo' if left else 'derecho'}")
+    if m := _MISS_SIDE.search(text):
+        left = m.group(1).lower() == "left"
+        return MissPlay((-1.32 if left else 1.32, 0.3), body,
+                        f"Fuera, por la {'izquierda' if left else 'derecha'}")
+    if _MISS_HIGH.search(text):
+        return MissPlay((0.25, 1.45), body, "Por encima del larguero")
+    return MissPlay(body=body)
+
+
 # ── On-screen Spanish ───────────────────────────────────────────────────
 BODY_ES = {"right": "Con la derecha", "left": "Con la izquierda",
            "head": "De cabeza"}

@@ -259,7 +259,8 @@ def run_match(profile_id: str, match: Match, *,
                     "('acto seguido', 'mientras tanto', 'para colmo', 'qué "
                     "partidazo nos regalaron', 'lo que nadie esperaba').\n"
                     "- Do NOT mention ball possession, shots or any other team "
-                    "statistics — drop that recap entirely.\n")
+                    "statistics — drop that recap entirely.\n"
+                    "- Substitutions: names and minute only, the fewest words.\n")
                 if attempt >= 2:
                     # Still too long after stripping filler/stats: the goals
                     # themselves are the bulk now, so condense how each is told.
@@ -269,7 +270,10 @@ def run_match(profile_id: str, match: Match, *,
                         "build-up, the type of finish or who set it up. When one "
                         "player scored more than once, say it in one phrase "
                         "(e.g. 'X firmó un triplete') instead of narrating each "
-                        "goal separately.\n")
+                        "goal separately.\n"
+                        "- LEAVE OUT the substitutions, all but the one that brought "
+                        "on a player who then scored. This overrides the rule to "
+                        "narrate every one.\n")
                 squeeze += (
                     f"- Aim for about {target} words total. Tighten the intro and "
                     "the closing to one short line each.")

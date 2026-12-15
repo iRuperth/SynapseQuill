@@ -2,8 +2,8 @@
 video_assembler.py — assemble the final .mp4 from images + narration + subtitles.
 
 A vertical reel is a run of scenes that follow the voice (match_scenes, timed
-by scene_timeline): the result, each goal and card, the final whistle with the
-stats, the table and the call to action. The voice starts half a second in, so
+by scene_timeline): the result, both starting elevens, each goal, card, missed
+penalty and round of changes, the final whistle with the stats, the table and the call to action. The voice starts half a second in, so
 the kick-off whistle and the result land first; effects (sfx) and the music bed
 sit under it, through a soft limiter. The 16:9 render keeps the single animated
 screen of animated_graphics.
@@ -220,29 +220,37 @@ def _voice_gain(voice, ceiling: float = 0.89, most: float = 3.0) -> float:
     return min(most, ceiling / peak) if peak > 0 else 1.0
 
 
-def _espn_extras(match: Match) -> tuple[list[dict], dict[int, dict]]:
-    """What ESPN adds beyond the narration's facts, for its own competitions:
-    the table right after this match (espn.table_after) and where each goal
-    and its assist came from (espn.goal_geometry). Both best-effort: ([], {})
-    for a match ESPN does not cover, such as the lower Catalan tiers."""
+def _match_extras(cfg: BrandProfile, match: Match) -> tuple[list[dict], dict[int, dict]]:
+    """What the sources add beyond the narration's facts: the league table right
+    after this match and, from ESPN, where each goal and its assist came from
+    (espn.goal_geometry). ESPN has the table of its own competitions, and
+    roninfc.digital the one of Rōnin's league; each checks that it describes
+    this match before handing it over. Both best-effort: ([], {}) when nothing
+    covers the match."""
     from core import competitions
 
+    from .data_sources import ronin_digital
     from .data_sources.espn import goal_geometry, table_after
     slug = competitions.resolve(match.competition).get("espn_slug")
-    if not slug:
-        return [], {}
     try:
-        table = table_after(match, slug)
-    except Exception:  # noqa: BLE001 — a table is a bonus, never a failure
+        if slug:
+            table = table_after(match, slug)
+        elif ronin_digital.is_ronin(match.home) or ronin_digital.is_ronin(match.away):
+            table = ronin_digital.RoninDigitalSource(cfg).table_after(match)
+        else:
+            table = []
+    except Exception as e:  # noqa: BLE001 — a table is a bonus, never a failure
+        print(f"[video] no league table for {match.scoreline} ({e})")
         table = []
-    return table, goal_geometry(match, slug)
+    return table, goal_geometry(match, slug) if slug else {}
 
 
 def _sfx_cues(scenes) -> list[tuple[float, str]]:
     """Which effect plays when: the kick-off whistle and an impact as the
     result lands, a whoosh on every scene change, an impact (and the crowd, if a
-    recording is installed) on each goal, a thud on a red card, and the final
-    whistle as the result is read out."""
+    recording is installed) on each goal, a thud on a red card and on a penalty
+    that is stopped or hits the woodwork, and the final whistle as the result is
+    read out."""
     cues = [(0.02, "whistle"), (0.12, "impact")]
     for sc in scenes[1:]:
         cues.append((max(0.0, sc.start - 0.05), "whoosh"))
@@ -250,6 +258,8 @@ def _sfx_cues(scenes) -> list[tuple[float, str]]:
             cues += [(sc.impact, "impact"), (sc.impact, "crowd")]
         elif sc.kind == "card" and sc.event.color == "Red":
             cues.append((sc.impact if sc.impact is not None else sc.start + 0.12, "red"))
+        elif sc.kind == "miss" and sc.impact is not None and sc.event.outcome != "wide":
+            cues.append((sc.impact, "red"))
         elif sc.kind == "final":
             cues.append((sc.start + 0.15, "final_whistle"))
     return cues
@@ -274,7 +284,7 @@ def assemble(cfg: BrandProfile, match: Match, images: list[Path],
     scenes = build(match, subtitles, total, lead=_LEAD)
     ambience = [p for p in images if "ambience" in p.name]
     crowd = str(ambience[0]) if ambience and reel_background(cfg) == "crowd" else None
-    table, geometry = _espn_extras(match)
+    table, geometry = _match_extras(cfg, match)
     renderer = ReelRenderer(match, scenes, fmt.width, fmt.height, total, backdrop=crowd,
                             table=table, geometry=geometry)
     graphics = VideoClip(renderer.make_frame, duration=total)

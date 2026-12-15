@@ -23,8 +23,12 @@ fallback logs on every poll, instead of quietly returning nothing.
 
 WHAT IT YIELDS: the score (and a shoot-out), both crests, the kickoff, the
 competition and Rōnin's own ground when it is the home side — and, since the
-rebuild, every goal with its scorer, its minute and its side, penalties marked.
-Cards are only counted on the page, never named, so none are read.
+rebuild, every goal with its scorer, its minute and its side, penalties marked,
+both starting elevens with their shirt numbers, and every substitution with its
+minute. The acta has the elevens too but no substitutions at all, so for those
+this site is the only source (fallback.py hands them to the acta's match). It
+also serves the league table, see table_after. Nothing here says when a penalty
+was missed.
 
 HOW IT IS READ.
     calendar   /partidos — every match of the season, played or not, as a link
@@ -35,8 +39,13 @@ HOW IT IS READ.
                with any shoot-out in its <small>, one "goles" list per side
                (the column says whose goals they are: "lado" is the home side,
                "lado der" the away one), the state and the site's own match
-               number. A played match's page is final, so it is cached for a
-               month; any other for fifteen minutes.
+               number. Below it, the "Minuto a minuto" list (a change is
+               <li class="cambio">, who comes on in "rd-verde" and who goes off
+               in "rd-rojo", in the home or the away cell) and the
+               "Alineaciones" block, one column per side. A played match's page
+               is final, so it is cached for a month; any other for fifteen
+               minutes.
+    table      /clasificacion — the league table, <table class="rd-tabla">.
 robots.txt allows all of it (verified 14 Dec 2026: `User-agent: * / Allow: /`,
 Content-Signal search=yes, ai-train=no — nothing here trains a model).
 
@@ -49,17 +58,21 @@ its link slug.
 import html as _html
 import json
 import re
+from collections import Counter
 from datetime import date as _date
 
 import requests
 
-from pipeline.match_monitor import Goal, Match
+from pipeline.lineups import rows_by_number
+from pipeline.match_monitor import Goal, Lineup, Match, Player, Sub
+from pipeline.scoreline import _words
 
 from . import cache
 from .base import FootballDataSource
 
 _BASE = "https://roninfc.digital"
 _FIXTURES = "/partidos"
+_STANDINGS = "/clasificacion"
 
 # Identify ourselves honestly rather than impersonating a browser. This is a
 # community site run by supporters, not a CDN-backed API.
@@ -84,6 +97,15 @@ _SIDE = re.compile(r'<div class="lado( der)?\s*"[^>]*>(.*?)(?=<div class="lado|<
 _GOALS = re.compile(r'<div class="goles">(.*?)</div>', re.S)
 _SCORE = re.compile(r'<h1 class="m">(.*?)</h1>', re.S)
 _FIELD = re.compile(r">(Estado|Jornada|Ronda|Competición)<b>(.*?)</b>", re.S)
+_CHANGE = re.compile(r'<li class="cambio">(.*?)</li>', re.S)
+_CHANGE_CELLS = re.compile(r'<span class="ev l">(.*?)<span class="min">(.*?)</span>(.*)', re.S)
+_ON = re.compile(r'<span class="rd-verde">(.*?)</span>', re.S)
+_OFF = re.compile(r'<span class="rd-rojo">(.*?)</span>', re.S)
+_ELEVEN = re.compile(r'<div class="cab">.*?(?=<div class="cab">|</section>)', re.S)
+_GROUP = re.compile(r"<h3>(.*?)</h3>\s*<ul>(.*?)</ul>", re.S)
+_PLAYER = re.compile(r'<span class="dr">(.*?)</span>\s*<span>(.*?)</span>', re.S)
+_TABLE = re.compile(r'<table class="rd-tabla">(.*?)</table>', re.S)
+_LEAGUE = re.compile(r'<div class="k">([^<]*?)\s*·\s*temporada', re.I)
 _CODE = re.compile(r'rd-codigo[^>]*>\s*<i></i>\s*<span>(\d+)</span>')
 # One minute of a scorer's entry, with what the site marks after it: "67' pen."
 # for a penalty, and "p.p." would be an own goal (none so far in 2026/27).
@@ -111,8 +133,8 @@ def _crest(url: str) -> str:
     return url
 
 
-def _minute_key(goal: Goal) -> tuple[int, int]:
-    base, _, extra = goal.minute.partition("+")
+def _minute_key(event: Goal | Sub) -> tuple[int, int]:
+    base, _, extra = event.minute.partition("+")
     return int(base), int(extra or 0)
 
 
@@ -149,6 +171,78 @@ def _scores(card: str) -> tuple:
     pens = re.search(r"(\d+)\s*-\s*(\d+)\s*en penaltis", _text(small.group(1))) if small else None
     return (int(main.group(1)), int(main.group(2)),
             int(pens.group(1)) if pens else None, int(pens.group(2)) if pens else None)
+
+
+def _changes(page: str, home: str, away: str) -> list[Sub]:
+    """The substitutions of the "Minuto a minuto" list. The cell a change sits
+    in — left of the minute or right of it — is what says whose it is."""
+    out = []
+    for row in _CHANGE.findall(page):
+        cells = _CHANGE_CELLS.search(row)
+        if cells is None:
+            continue
+        minute = re.sub(r"[^\d+]", "", _text(cells.group(2)))
+        for cell, team in ((cells.group(1), home), (cells.group(3), away)):
+            on, off = _ON.search(cell), _OFF.search(cell)
+            if on and off and minute:
+                out.append(Sub(on=_text(on.group(1)), off=_text(off.group(1)),
+                               team=team, minute=minute))
+    return out
+
+
+def _right_way_round(subs: list[Sub], lineup: Lineup | None) -> list[Sub]:
+    """One side's changes with whoever comes ON coming off the bench.
+
+    The site has them backwards on some pages: for Rōnin FC 4-1 Olimpic Can
+    Fatjo B every change of both sides brings a starter "on" for a substitute it
+    marks as not having played. The elevens on the same page settle it, change by
+    change; one that fits neither way round (a name the sheet does not carry) is
+    dropped rather than told wrong."""
+    if lineup is None:
+        return subs
+    pitch = Counter(p.name for p in lineup.players)
+    bench = Counter(p.name for p in lineup.bench)
+    out = []
+    for s in subs:
+        if not (pitch[s.off] and bench[s.on]):
+            if not (pitch[s.on] and bench[s.off]):
+                continue
+            s.on, s.off = s.off, s.on
+        pitch[s.off] -= 1
+        bench[s.on] -= 1
+        pitch[s.on] += 1
+        bench[s.off] += 1          # the lower tiers let a player come back on
+        out.append(s)
+    return out
+
+
+def _elevens(page: str, home: str, away: str) -> tuple[Lineup | None, Lineup | None]:
+    """Both starting elevens, the home column first. Rōnin's own players come
+    under their squad position, a rival's all under "Once inicial"; neither is a
+    formation, so none is set (see lineups.py)."""
+    at = page.find('<div class="rd-alin">')
+    if at < 0:
+        return None, None
+    sides: list[Lineup | None] = []
+    for team, column in zip((home, away), _ELEVEN.findall(page[at:]), strict=False):
+        starters, bench = [], []
+        for heading, listed in _GROUP.findall(column):
+            group = _text(heading)
+            for number, who in _PLAYER.findall(listed):
+                name = re.sub(r"\s*\(no jugó\)\s*$", "", _text(who))
+                if not name:
+                    continue
+                player = Player(name=name, label=name, number=_text(number))
+                if group.lower().startswith("suplente"):
+                    bench.append(player)
+                else:
+                    if not group.lower().startswith("once"):
+                        player.position = group
+                    starters.append(player)
+        sides.append(Lineup(team=team, rows=rows_by_number(starters), bench=bench)
+                     if len(starters) == 11 else None)
+    sides += [None] * (2 - len(sides))
+    return sides[0], sides[1]
 
 
 def parse_match(slug: str, page: str) -> Match | None:
@@ -196,6 +290,11 @@ def parse_match(slug: str, page: str) -> Match | None:
                 goals += _goals(listed_goals.group(1), away if side.group(1) else home)
         goals.sort(key=_minute_key)
 
+    home_xi, away_xi = _elevens(page, home, away) if finished else (None, None)
+    listed_subs = _changes(page, home, away) if finished else []
+    subs = [s for team, eleven in ((home, home_xi), (away, away_xi))
+            for s in _right_way_round([c for c in listed_subs if c.team == team], eleven)]
+    subs.sort(key=_minute_key)
     code = _CODE.search(card)
     start = (event.get("startDate") or "").strip()
     # A real ground comes with its address, and the site has one only for
@@ -217,7 +316,63 @@ def parse_match(slug: str, page: str) -> Match | None:
         round=rnd,
         date=slug[-10:], kickoff=start,
         goals=goals,
+        subs=subs,
+        home_lineup=home_xi, away_lineup=away_xi,
     )
+
+
+# ── the league table ─────────────────────────────────────────────────────
+def parse_table(page: str) -> tuple[str, list[dict]]:
+    """(league name, rows) of the standings page, rows shaped like
+    espn.standings so the reel draws either. Columns are found by their heading,
+    so a reordered table is still read right; one without them raises."""
+    table = _TABLE.search(page)
+    if table is None:
+        raise LayoutChanged(f"no table on {_STANDINGS}")
+    heads = [_text(h).lower() for h in re.findall(r"<th[^>]*>(.*?)</th>", table.group(1), re.S)]
+    need = ("pj", "g", "e", "p", "gf", "gc", "pts")
+    if not all(h in heads for h in need):
+        raise LayoutChanged(f"the table on {_STANDINGS} has no {need} columns")
+    rows = []
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", table.group(1), re.S):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
+        name = re.search(r'<span class="nombre">(.*?)</span>', tr, re.S)
+        if len(cells) != len(heads) or name is None:
+            continue
+        try:
+            played, won, draw, lost, gf, ga, points = (
+                int(_text(cells[heads.index(h)])) for h in need)
+            rank = int(_text(cells[0]))
+        except ValueError:
+            continue
+        crest = re.search(r'<img[^>]*src="([^"]+)"', tr)
+        rows.append({"rank": rank, "team": _text(name.group(1)),
+                     "flag": _crest(_html.unescape(crest.group(1))) if crest else "",
+                     "played": played, "won": won, "draw": draw, "lost": lost,
+                     "gf": gf, "ga": ga, "gd": gf - ga, "points": points})
+    league = _LEAGUE.search(page)
+    return (_text(league.group(1)) if league else ""), rows
+
+
+def _row_of(rows: list[dict], team: str) -> dict | None:
+    """The one row that is `team`, however its source spells it: the acta says
+    "Peña Blaugrana Ramon Llorens" where the table says "PB Ramon Llorens". The
+    words the two names share are weighed by how few rows carry them, so
+    "Blaugrana" alone, which three clubs do, decides nothing. None on a tie."""
+    words = _words(team)
+    carried = [_words(r["team"]) for r in rows]
+    scored = []
+    for row, have in zip(rows, carried, strict=True):
+        shared = words & have
+        scored.append((sum(1 / sum(w in c for c in carried) for w in shared), row))
+    scored.sort(key=lambda s: -s[0])
+    if not scored or scored[0][0] < 0.9 or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None
+    return scored[0][1]
+
+
+def is_ronin(team: str) -> bool:
+    return "ronin" in _words(team)
 
 
 class RoninDigitalSource(FootballDataSource):
@@ -296,3 +451,53 @@ class RoninDigitalSource(FootballDataSource):
                     and str(m.fixture_id) == wanted:
                 return m
         raise LookupError(f"{self.name}: no fixture '{wanted}'")
+
+    # ------------------------------------------------------------------
+    def match_on(self, day: str) -> Match | None:
+        """The finished match of one calendar day, or None: a single club plays
+        at most one."""
+        return next((m for m in self.fixtures_on(day) if m.is_finished), None)
+
+    def table_after(self, match: Match) -> list[dict]:
+        """The league table as it stands right after `match`, or [] when the
+        site's table cannot be shown to be exactly that.
+
+        Same rule as espn.table_after, and for the same reason: the table is
+        served as of now, and a wrong league position on screen is worse than
+        none. Rōnin's record is added up from its own match pages — every league
+        match of the season played so far, this one the last of them — and the
+        table's row has to say the same, games, results and goals alike. Straight
+        after full time the table is still a match short, days later it is a
+        match ahead, and either way the numbers differ. Friendlies and the Copa
+        Catalunya are not league matches and have no table.
+        """
+        league, rows = parse_table(self._get(_STANDINGS, _TTL))
+        own = next((r for r in rows if is_ronin(r["team"])), None)
+        if own is None or not league:
+            return []
+        today = _date.today().isoformat()
+        played = [m for slug, day in self._calendar() if day <= today
+                  and (m := self._match(slug)) is not None and m.is_finished
+                  and m.competition.lower().startswith(league.lower())]
+        if not played or played[-1].date != match.date:
+            return []
+        won = draw = gf = ga = 0
+        for m in played:
+            if m.home_goals is None or m.away_goals is None:
+                return []
+            mine, theirs = ((m.home_goals, m.away_goals) if is_ronin(m.home)
+                            else (m.away_goals, m.home_goals))
+            won, draw = won + (mine > theirs), draw + (mine == theirs)
+            gf, ga = gf + mine, ga + theirs
+        if (own["played"], own["won"], own["draw"], own["gf"], own["ga"]) != \
+                (len(played), won, draw, gf, ga):
+            return []
+        # The rows carry the site's spelling; the reel highlights the two sides
+        # by the name THIS match gives them.
+        rival = match.away if is_ronin(match.home) else match.home
+        other = _row_of([r for r in rows if r is not own], rival)
+        if other is None:
+            return []
+        own["team"] = match.home if is_ronin(match.home) else match.away
+        other["team"] = rival
+        return rows
