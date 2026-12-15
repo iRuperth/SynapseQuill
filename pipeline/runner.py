@@ -275,9 +275,9 @@ def run_match(profile_id: str, match: Match, *,
                     secs = _audio_seconds(audio_path)
 
             # First to go: the changes, which stay on screen as cards and cost no
-            # LLM call. The elevens are NOT next — FC Cartagena 1-1 Sevilla went out
-            # without them, dropped at 217 s for a 142-second script — the script is
-            # squeezed first, below, and they go only if nothing else fits.
+            # LLM call. Then the script is squeezed, below. The elevens are always
+            # read out: FC Cartagena 1-1 Sevilla went out without them, dropped at
+            # 217 s in front of a 142-second script.
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["changes"]:
                 _unread("changes", "the changes")
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel":
@@ -331,8 +331,6 @@ def run_match(profile_id: str, match: Match, *,
                 spoken = _spoken(narration)
                 audio_path, subtitles = synthesize(cfg, spoken)
                 secs = _audio_seconds(audio_path)
-            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["elevens"]:
-                _unread("elevens", "the elevens")
             result["elevens_read_out"] = read["elevens"] and with_elevens(narration, match) != narration
             result["changes_read_out"] = read["changes"] and bool(match.subs)
             result["audio_seconds"] = round(secs, 1)

@@ -237,12 +237,12 @@ def test_a_voice_that_runs_over_is_squeezed_before_the_elevens_go(generate):
     assert drafts == 2
 
 
-def test_the_elevens_go_only_when_nothing_else_fits(generate):
+def test_the_elevens_are_never_dropped(generate):
+    """Even when no squeeze brings the voice under 2:59, the elevens are read."""
     import pipeline.runner as runner
     result, spoken, drafts = generate(190.0, 171.0)
-    assert "Este es el once" in spoken[1]                 # the squeeze kept them
-    assert "Este es el once" not in spoken[-1]
-    assert not result["elevens_read_out"] and result["audio_seconds"] == 171.0
+    assert all("Este es el once" in s for s in spoken)
+    assert result["elevens_read_out"]
     assert drafts == 1 + runner._DURATION_MAX_ATTEMPTS
 
 
