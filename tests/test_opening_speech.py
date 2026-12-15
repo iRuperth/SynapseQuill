@@ -62,3 +62,21 @@ def test_the_elevens_follow_the_opening_and_the_narrator_starts_at_the_first_eve
                         lambda messages, **k: asked.setdefault("m", messages) and "ok")
     narrator.narrate(m)
     assert "NO INTRO" in asked["m"][0]["content"]
+
+
+def test_the_notes_are_told_at_their_minute_and_extra_time_is_said():
+    """FC Cartagena 1-1 Sevilla had shots off the bar at 10 and 74, narrated
+    after the equaliser at 85 because the notes came after the events."""
+    from pipeline.match_monitor import Card
+    m = _match(status="PEN", home_pens=0, away_pens=2,
+               goals=[Goal("Manu Bueno", "Sevilla", "42", "Normal Goal"),
+                      Goal("Ibán Ribeiro", "FC Cartagena", "85", "Normal Goal")],
+               cards=[Card("Daniel Perejón", "FC Cartagena", "120", "Yellow")],
+               notes=["10 · Chidera Ejuke (Sevilla) hits the bar.",
+                      "74 · Marcos Moreno (Cartagena) hits the bar.",
+                      "Penalty shoot-out · Penalty missed. Ibán Ribeiro (Cartagena) misses."])
+    facts = narrator._facts_block(m)
+    order = [facts.index(s) for s in ("Ejuke", "Manu Bueno", "Marcos Moreno (Cartagena) hits",
+                                      "scored by Ibán Ribeiro", "Daniel Perejón", "Penalty shoot-out")]
+    assert order == sorted(order)
+    assert "Extra time was played" in facts

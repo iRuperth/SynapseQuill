@@ -333,13 +333,28 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
 
     # The reel's scenes follow this same order, so it is asked of the timeline
     # rather than worked out twice.
-    from .scene_timeline import events_in_order
-    events = []
+    from .scene_timeline import events_in_order, minute_key
+    timed = []
     for kind, ev in events_in_order(match):
         if kind == "miss":
-            events.append(_miss_line(ev))
+            timed.append((minute_key(ev.minute), _miss_line(ev)))
         elif kind != "sub":
-            events.append(told[id(ev)])
+            timed.append((minute_key(ev.minute), told[id(ev)]))
+    # The play-by-play notes go in at their minute. Listed apart, after the
+    # events, they were told after them: FC Cartagena 1-1 Sevilla had two shots
+    # off the post, at 10 and 74, narrated after the equaliser at 85.
+    kicks = []
+    for n in match.notes or []:
+        minute, sep, text = n.partition(" · ")
+        if not sep or minute.startswith("Penalty shoot-out"):
+            kicks.append(n)
+            continue
+        when = minute_key(minute)
+        at = next((i for i, (k, _) in enumerate(timed) if k > when), len(timed))
+        timed.insert(at, (when, f"minute {minute}: NOTE (tell it here only if it "
+                                f"adds something) — {text}"))
+    events = [line for _, line in timed] + kicks
+    extra_time = any(k[0] > 90 for k, _ in timed)
 
     if match.goals or match.cards or match.missed_pens:
         lines.append("Match events in chronological order (narrate ALL of them, in this order):")
@@ -385,12 +400,12 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
     if stats_line:
         lines.append(f"Team statistics (FACTS — use to colour the match's "
                      f"character, do not invent any number): {stats_line}")
-    if match.notes:
-        lines.append("Notable moments from the play-by-play (FACTS — narrate any "
-                     "that add drama, e.g. a VAR call or a shot off the post; "
-                     "never invent one):")
-        for n in match.notes:
-            lines.append(f"  - {n}")
+    if extra_time:
+        lines.append("Extra time was played: the match went past 90 minutes"
+                     + (" before the penalty shoot-out." if match.went_to_penalties
+                        or match.status == "PEN" else "."))
+    if kicks and not (match.goals or match.cards or match.missed_pens):
+        lines += [f"  - {k}" for k in kicks]
     return "\n".join(lines)
 
 
@@ -621,8 +636,10 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             f"{intro}"
             "- BODY: go through the match minute by minute (see the event rules "
             "below). Every minute is said once, at its event.\n"
-            "- CLOSING: after the last event, STATE THE FINAL SCORE in one short, "
-            "plain line (e.g. 'Y termina 2 a 2.'). Do NOT recite any "
+            "- CLOSING: after the last event, STATE THE FINAL SCORE once, in one "
+            "short, plain line, with the shoot-out when there was one (e.g. 'Y "
+            "termina 2 a 2.' / 'Y termina 1 a 1; el Sevilla pasa 0-2 en los "
+            "penaltis.'). Do NOT recite any "
             "statistic — no possession, no percentage, no count of shots, no 'los "
             "números lo confirman': they are on screen while you close, and you are "
             "not given them. FINALLY finish with a short, natural "
@@ -690,7 +707,11 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "colour and the reason given — never whose attack the foul stopped or "
         "what play it cut: the facts do not say.\n"
         "- Finish every sentence: never trail off with '…'.\n"
-        "- Short, clear sentences.\n"
+        "- Short, clear sentences, and not all started the same way: vary how each "
+        "minute comes in ('Al 23', 'En el 40', 'Ya en el 59').\n"
+        "- SCORES: whenever you say a score in numbers, say it home side first, "
+        "exactly as the facts write it and the screen shows it ('0-1 para el "
+        "Sevilla', '0-2 en los penaltis').\n"
         "- Shout every goal "
         "(in Spanish: '¡GOOOL!' or '¡QUÉ GOOOLAZO!'; in English: 'GOOOAL!'). "
         "Stretch the cheer to EXACTLY 3 repeated vowels — 'GOOOL', 'GOOOLAZO' (three O's), "
