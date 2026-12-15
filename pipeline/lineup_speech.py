@@ -6,8 +6,8 @@ Drkusic y Riedel; ..." Written here and not by the LLM: it is twenty-two names
 to be copied exactly, which a model can only get wrong — one left out, one
 misspelt and the fact check throws the whole draft away — and which would cost
 tokens on every regeneration. The narrator is told to leave the elevens alone,
-and the passage is slipped into its verified script right before the first
-thing that happens.
+and the passage is slipped into its verified script right after the line that
+presents the match.
 
 Names only, line by line, never shirt numbers: those are on the shirts. A side
 whose formation nobody reported (the Catalan tiers) is said as a plain list,
@@ -130,25 +130,14 @@ _SENTENCE = re.compile(r"(?<=[.!?])(?<!\b\w\.)\s+")
 
 
 def with_elevens(narration: str, match: Match) -> str:
-    """The script with the elevens read out between its opening and the first
-    thing that happens: before the first sentence that names anyone involved in
-    an event, or a minute, and never before the opening line itself."""
+    """The script with the elevens read out right after its opening line, the
+    one that presents the match; whatever the narrator says next follows them.
+    The narrator is told so, and told not to anticipate the events in what it
+    says between them and the first one."""
     passage = elevens_text(match)
     if not passage:
         return narration
-    from .scene_timeline import _hit, _name_keys, _names, _tok, events_in_order
-    keys = {k for _, ev in events_in_order(match) for name in _names(ev)
-            for k in _name_keys(name)}
-    starts = [0, *(m.end() for m in _SENTENCE.finditer(narration.strip()))]
     text = narration.strip()
-    at = starts[1] if len(starts) > 1 else len(text)
-    for i in range(1, len(starts)):
-        at = starts[i]
-        sentence = text[at: starts[i + 1] if i + 1 < len(starts) else len(text)]
-        toks = [_tok(w) for w in sentence.split()]
-        if any(t.isdigit() or t.startswith("minuto") or any(_hit(t, k) for k in keys)
-               for t in toks if t):
-            break
-    else:
-        at = starts[1] if len(starts) > 1 else len(text)
+    first = _SENTENCE.search(text)
+    at = first.end() if first else len(text)
     return f"{text[:at].rstrip()}\n\n{passage}\n\n{text[at:].lstrip()}".strip()

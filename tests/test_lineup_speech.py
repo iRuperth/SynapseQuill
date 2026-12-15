@@ -91,11 +91,12 @@ def test_a_player_goes_by_the_name_he_is_known_by(athlete, shirt):
     assert _shirt_name(athlete) == shirt
 
 
-def test_the_passage_goes_between_the_opening_and_the_first_event():
+def test_the_passage_follows_the_line_that_presents_the_match():
+    """Whatever the narrator says before the first event comes after the elevens."""
     told = with_elevens(f"{HOOK} Había ganas de fútbol. {BODY}", _match())
     before, after = told.split(elevens_text(_match()))
-    assert before.strip() == f"{HOOK} Había ganas de fútbol."
-    assert after.strip() == BODY
+    assert before.strip() == HOOK
+    assert after.strip() == f"Había ganas de fútbol. {BODY}"
 
 
 def test_an_opening_that_names_the_star_still_comes_first():
@@ -234,3 +235,4 @@ def test_a_voice_that_runs_over_drops_the_elevens_before_any_goal(generate):
 def test_the_passage_is_spanish_so_another_language_goes_without(generate):
     _, spoken, _ = generate(125.0, 106.0, language="en")
     assert spoken == [f"{HOOK} {BODY}"]
+

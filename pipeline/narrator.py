@@ -570,17 +570,29 @@ def _extra_rules(match: Match, style: str) -> str:
     if style == "full" and (match.home_lineup or match.away_lineup):
         rules += (
             "- STARTING ELEVENS: both are read out separately, right after your "
-            "opening. Do NOT mention line-ups, formations or who started, and write "
-            "your first event so that it follows on naturally.\n")
+            "FIRST sentence, so make that one sentence the presentation of the "
+            "match. Do NOT mention line-ups, formations or who started. After them "
+            "you may say what you like about the game before the first event, but "
+            "nothing the events will tell again.\n")
+    # One shape for every change, not a choice of verbs. Spanish has as many ways
+    # to put the man going OFF first ("cambia a X por Y", "sustituye a X por Y",
+    # "X deja su sitio a Y") as the man coming ON, and offered a choice the model
+    # took the wrong ones: Zamora CF 0-3 Real Betis was narrated with "Isaiah
+    # Navarro deja su sitio a Carlos Ramos Blanco" — "deja su sitio" was one of
+    # the verbs this rule suggested — and then "cambia a Mauro Costa por Izan
+    # Yurrieta", both for the man coming on, and the judge let both through.
     if style == "full" and match.subs:
         rules += (
-            "- SUBSTITUTIONS: narrate EVERY one at its minute, saying who comes ON and "
-            "who goes OFF, in one quick clause per minute — all the changes of that "
-            "minute together, both teams' if both moved ('al 70 mueve el banquillo el "
-            "Espanyol: entran Jofre Carreras y Pol Lozano por Marcos Fernández y "
-            "Alejandro Santiago'). NEVER swap who comes on with who goes off. Vary the "
-            "verb: 'entra X por Y', 'X releva a Y', 'X deja su sitio a Y', 'refresca el "
-            "equipo con...'. Keep them brisk, a breath between the big moments: no "
+            "- SUBSTITUTIONS: narrate EVERY one at its minute, in one quick clause per "
+            "minute — all the changes of that minute together, both teams' if both "
+            "moved — and ALWAYS in this one shape: 'entra' or 'entran', then who comes "
+            "ON, then 'por', then who goes OFF ('al 70 mueve el banquillo el Espanyol: "
+            "entran Jofre Carreras y Pol Lozano por Marcos Fernández y Alejandro "
+            "Santiago'). Vary the lead-in ('mueve el banquillo', 'refresca el equipo', "
+            "'turno de cambios'), NEVER the verb: 'cambia a X por Y', 'sustituye a X "
+            "por Y', 'X deja su sitio a Y' and 'X sale por Y' all say X went OFF, and "
+            "swapping who comes on with who goes off is a false fact. Keep them brisk, "
+            "a breath between the big moments: no "
             "shouting, no reason for the change unless the facts say 'injured' ('se "
             "marcha lesionado'), no opinion on the player.\n")
     if match.missed_pens:
@@ -648,7 +660,10 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             "'Esto fue lo que pasó en los octavos entre X e Y'). If no stage is "
             "given, present just the duel between the two teams. Make it a gripping "
             "hook that sells the drama in one breath. Vary the wording, keep it "
-            "short and electric.\n"
+            "short and electric. Do NOT anticipate the body: no minute before the "
+            "first event — every minute is said once, at its event ('desde el "
+            "minuto 33 el Betis tomó las riendas' and then 'al minuto 33, tras un "
+            "córner...' says the same minute twice).\n"
             "- BODY: then go through the match minute by minute (see the event "
             "rules below).\n"
             "- CLOSING: after narrating the last event, crown the match by STATING "
