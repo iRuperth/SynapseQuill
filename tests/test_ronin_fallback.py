@@ -248,7 +248,7 @@ def test_multi_club_competitions_keep_their_recap():
 # ── what the acta leaves out ─────────────────────────────────────────────
 def _xi(*players, bench=()):
     """Eleven starters from (number, name, position) plus filler, and a bench."""
-    filler = [(str(n), f"Relleno {n}", "Defensa") for n in range(40, 51 - len(players))]
+    filler = [(str(n), f"Filler {n}", "Defensa") for n in range(40, 51 - len(players))]
     return Lineup("Rōnin FC", [[Player(name, name, n, pos) for n, name, pos in
                                 (*players, *filler)]],
                   bench=[Player(name, name, n) for n, name in bench])

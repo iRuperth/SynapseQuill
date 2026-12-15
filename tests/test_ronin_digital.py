@@ -309,7 +309,7 @@ def test_a_page_with_its_changes_backwards_is_put_right():
 
 
 def test_a_change_that_fits_neither_way_round_is_not_told():
-    m = parse_match("san-lorenzo-2026-12-13", full_page(_change(60, "Nadie", "Tampoco")))
+    m = parse_match("san-lorenzo-2026-12-13", full_page(_change(60, "Nobody", "No One")))
     assert m.subs == []
 
 

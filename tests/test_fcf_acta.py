@@ -303,13 +303,13 @@ def _side(where, team, starters, bench) -> str:
             f'{_squad("Titulares", starters)}{_squad("Suplentes", bench)}{staff}</div>')
 
 
-HOME_XI = [(n, f"LOCAL {n}, JUAN") for n in range(1, 12)]
+HOME_XI = [(n, f"HOME {n}, JOHN") for n in range(1, 12)]
 AWAY_XI = [(10, "COLL SOLER, OSCAR"), (25, "PEREZ AGUDO, DANIEL"), (21, "SORIANO GOMEZ, DAVID"),
-           *[(n, f"VISITANTE {n}, PAU") for n in range(2, 10)]]
+           *[(n, f"AWAY {n}, PAUL") for n in range(2, 10)]]
 
 
 def _with_elevens(home=HOME_XI, away=AWAY_XI) -> str:
-    block = ('<div class="grid">' + _side("Local", "PB", home, [(12, "BANCO, LUIS")])
+    block = ('<div class="grid">' + _side("Local", "PB", home, [(12, "BENCH, LEWIS")])
              + _side("Visitante", "RÖNIN", away, [(31, "RODRIGUEZ JAIMEZ, VICTOR")]) + "</div>")
     return ACTA_0_5.replace("</body>", block + "</body>")
 
