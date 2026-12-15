@@ -54,9 +54,13 @@ def test_the_title_carries_the_shootout_in_its_own_order():
     assert _finalise_title(told, m) == told
 
 
-def test_the_narrator_opens_on_the_shootout(monkeypatch):
+def test_the_shootout_is_said_first(monkeypatch):
+    """In Spanish the reel's own opening line says it; in another language the
+    narrator's first sentence does."""
+    from pipeline.opening_speech import opening_line
+    assert opening_line(_match()).endswith(", que ganó el Antequera CF en los penaltis.")
     asked = {}
     monkeypatch.setattr(narrator, "call_llm",
                         lambda messages, **k: asked.setdefault("m", messages) and "ok")
-    narrator.narrate(_match())
-    assert "PENALTIES: the match was settled on a penalty shoot-out" in asked["m"][0]["content"]
+    narrator.narrate(_match(), language="en")
+    assert "settled on penalties, and who went through" in asked["m"][0]["content"]

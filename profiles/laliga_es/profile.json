@@ -10,8 +10,8 @@
     "visual_style": "cinematic sports broadcast, vibrant, dramatic lighting"
   },
   "persona": {
-    "description": "Energetic, passionate football broadcaster covering LaLiga and every Rōnin FC match.",
-    "tone": "exciting, emotional, vivid",
+    "description": "Clear, direct football commentator covering LaLiga and every Rōnin FC match.",
+    "tone": "direct, clear, energetic on goals",
     "values": "accuracy of scores and scorers above all"
   },
   "competition": {

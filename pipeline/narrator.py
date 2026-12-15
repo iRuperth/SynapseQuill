@@ -535,11 +535,8 @@ def _extra_rules(match: Match, style: str) -> str:
     rules = ""
     if style == "full" and (match.home_lineup or match.away_lineup):
         rules += (
-            "- STARTING ELEVENS: both are read out separately, right after your "
-            "FIRST sentence, so make that one sentence the presentation of the "
-            "match. Do NOT mention line-ups, formations or who started. After them "
-            "you may say what you like about the game before the first event, but "
-            "nothing the events will tell again.\n")
+            "- STARTING ELEVENS: the reel reads both out itself, before your first "
+            "word. Do NOT mention line-ups, formations or who started.\n")
     # The changes are read out from the data (change_speech). Told by the model,
     # one was backwards in each of three narrations of Zamora CF 0-3 Real Betis,
     # whatever the rule said about verbs, and the judge let every one through.
@@ -604,31 +601,28 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
     extra_rules = _extra_rules(match, style)
     # A level score with no word of the shoot-out reads as a draw for the whole
     # reel: Antequera CF 1-1 Villarreal, won 4-2 on penalties, opened on the 1-1.
-    shootout = ("- PENALTIES: the match was settled on a penalty shoot-out. Your FIRST "
-                "sentence already says so and who went through (e.g. '¡El Antequera "
-                "elimina al Villarreal en los penaltis!').\n"
-                if style == "full" and (match.went_to_penalties or match.status == "PEN")
-                else "")
+    # A Spanish reel opens on its own line, built from the data (opening_speech):
+    # "Resumen del partido entre X e Y en <estadio>", the elevens after it. Asked
+    # for a hook, the model opened on "¡Qué duelo explosivo…!" instead.
+    pen = match.went_to_penalties or match.status == "PEN"
+    if style == "full" and language == "es":
+        intro = ("- NO INTRO: the reel opens with its own line — which match and where "
+                 "— and the starting elevens. Do NOT present the match or greet anyone: "
+                 "begin directly with the first event, at its minute.\n")
+    else:
+        intro = ("- INTRO: ONE plain sentence saying which match this is (e.g. 'Resumen "
+                 "del partido entre X e Y'), with the tournament stage when the facts "
+                 "give one" + (" and that it was settled on penalties, and who went "
+                               "through" if pen else "") + ". No adjectives.\n")
     if style == "full":
         intro_outro = (
-            "Structure the narration in THREE flowing parts (continuous spoken "
-            "prose, NO headings or labels):\n"
-            "- INTRO: open by presenting the match in your own words, naming BOTH "
-            "teams AND the tournament stage when a 'Tournament stage' is given in "
-            "the facts (e.g. '¡Qué partidazo en la fase de grupos entre X e Y!' / "
-            "'Esto fue lo que pasó en los octavos entre X e Y'). If no stage is "
-            "given, present just the duel between the two teams. Make it a gripping "
-            "hook that sells the drama in one breath. Vary the wording, keep it "
-            "short and electric. Do NOT anticipate the body: no minute before the "
-            "first event — every minute is said once, at its event ('desde el "
-            "minuto 33 el Betis tomó las riendas' and then 'al minuto 33, tras un "
-            "córner...' says the same minute twice).\n"
-            f"{shootout}"
-            "- BODY: then go through the match minute by minute (see the event "
-            "rules below).\n"
-            "- CLOSING: after narrating the last event, crown the match by STATING "
-            "THE FINAL SCORE and giving your verdict on the game (e.g. 'y termina "
-            "2 a 2, ¡qué partidazo nos regalaron ambos!'). Do NOT recite any "
+            "Structure the narration as continuous spoken prose, NO headings or "
+            "labels:\n"
+            f"{intro}"
+            "- BODY: go through the match minute by minute (see the event rules "
+            "below). Every minute is said once, at its event.\n"
+            "- CLOSING: after the last event, STATE THE FINAL SCORE in one short, "
+            "plain line (e.g. 'Y termina 2 a 2.'). Do NOT recite any "
             "statistic — no possession, no percentage, no count of shots, no 'los "
             "números lo confirman': they are on screen while you close, and you are "
             "not given them. FINALLY finish with a short, natural "
@@ -678,24 +672,16 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
                 "se llevó el día?'). Vary the question and the wording.\n")
 
     system = (system_preamble + "\n\n" if system_preamble else "") + (
-        f"You are a LEGENDARY, white-hot football play-by-play commentator. Write ONLY in {lang}. "
-        "Narrate like a live radio announcer whose heart is about to burst — MAXIMUM passion, "
-        "drama and emotion in every line:\n"
+        f"You are a football commentator voicing a short match summary. Write ONLY in {lang}. "
+        "Go straight to the point: tell what happened, in order, in clear spoken "
+        "sentences, with energy on the goals and nothing added:\n"
         f"{intro_outro}"
-        "- Keep the energy sky-high from the first word — sell the drama in one breath "
-        "and never let the tension drop.\n"
-        "- SOUND HUMAN ABOVE ALL — this is the #1 rule. You are a person telling the "
-        "story of the match, NOT a system reading a data feed. EVERY fact (goals, "
-        "cards, VAR, stats, minutes) must be woven into flowing spoken sentences "
-        "with CONNECTORS, never dropped as a bare label. Link events with phrases "
-        "like 'acto seguido', 'mientras tanto', 'cuando parecía que', 'y "
-        "entonces', 'para colmo', 'sin embargo', 'lo que nadie esperaba'. WRONG (robotic data): 'Minuto 33. No "
-        "penalty Canadá. Tarjeta roja Homam Ahmed.' RIGHT (human): 'y en el 33 "
-        "llega la polémica: el árbitro va al monitor, lo piensa, y finalmente "
-        "decide que no hay penal para Canadá... pero saca la roja a Homam Ahmed, "
-        "¡a las duchas!'. If two events share a minute or are close, JOIN them into "
-        "one narrated moment instead of listing them. Read your sentence back: if "
-        "it sounds like a notification or a stat line, rewrite it as speech.\n"
+        "- STRAIGHT TO THE POINT: no hype adjectives, no crowd or atmosphere imagery, "
+        "no opinion on how exciting it was. Say what happened.\n"
+        "- SPEAK, DON'T LIST: every fact goes in a plain spoken sentence ('Al 33, roja "
+        "directa para Homam Ahmed por una entrada dura'), never as a bare label "
+        "('Minuto 33. Tarjeta roja Homam Ahmed.'). Two events of the same minute go "
+        "in one sentence.\n"
         "- MINUTES: say every event's OWN minute ('al 12', 'en el 66'). NEVER count "
         "from another event ('tres minutos después', 'un minuto más tarde', 'al "
         "minuto siguiente'): the sum comes out wrong.\n"
@@ -704,13 +690,9 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "colour and the reason given — never whose attack the foul stopped or "
         "what play it cut: the facts do not say.\n"
         "- Finish every sentence: never trail off with '…'.\n"
-        "- Short, explosive, breathless sentences. Build unbearable tension before each goal, "
-        "then EXPLODE. Vary the rhythm: whisper the build-up, scream the goal.\n"
-        "- Pour in raw emotion and vivid, visceral imagery — the roar of the crowd, nerves of "
-        "steel, hearts pounding, the net rippling — but NEVER invent facts to do it.\n"
-        "- Use interjections on goals "
-        "(in Spanish: '¡GOOOL!', '¡QUÉ GOOOLAZO!', '¡INCREÍBLE!', '¡DE LOCURA!', '¡IMPARABLE!'; "
-        "in English: 'GOOOAL!', 'WHAT A STRIKE!', 'UNBELIEVABLE!'). "
+        "- Short, clear sentences.\n"
+        "- Shout every goal "
+        "(in Spanish: '¡GOOOL!' or '¡QUÉ GOOOLAZO!'; in English: 'GOOOAL!'). "
         "Stretch the cheer to EXACTLY 3 repeated vowels — 'GOOOL', 'GOOOLAZO' (three O's), "
         "never more than 3 (not 'GOOOOOL'), because the voice reads too many vowels as 'Go-ol'.\n"
         "- CRITICAL — make goals FLOW: connect the play and the goal in ONE continuous "
@@ -720,7 +702,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "'...y anota', '...para el GOOOLAZO', '...y la clava en la red'. The cheer "
         "('¡GOOOL!') should ride the SAME breath as the action, joined by 'y'/'para'/a "
         "comma — the action and the goal are one motion, not two separate lines.\n"
-        "- Put the most intense words in CAPITALS for emphasis.\n"
+        "- Write the goal shout in CAPITALS ('¡GOOOL!'); nothing else.\n"
         "- GOAL DETAIL — when a goal gives 'how it happened', you MUST narrate "
         "the SPECIFIC finish, never a generic 'gol' or 'gol con la derecha' when "
         "the data says more. Translate ESPN's wording faithfully into natural "

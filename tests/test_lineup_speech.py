@@ -49,9 +49,9 @@ BODY = ("Al minuto 20, Kylian Mbappé la cruza con la derecha, ¡GOOOL! En el 33
 def test_the_elevens_are_told_by_lines_and_without_numbers():
     text = elevens_text(_match())
     assert text.startswith(
-        "Este es el once del Real Madrid: en la portería, Courtois; en defensa, Carreras, "
+        "Este es el once inicial del Real Madrid: en la portería, Courtois; en defensa, Carreras, "
         "Huijsen, Militão y Carvajal; en el centro del campo, Bellingham, Tchouaméni y "
-        "Valverde; y arriba, Júnior, Mbappé y Mastantuono. Y este, el de la Real Sociedad:")
+        "Valverde; y arriba, Júnior, Mbappé y Mastantuono. Y este es el once inicial de la Real Sociedad:")
     assert "en el centro del campo, Turrientes y Gorrotxategi; en la mediapunta, " \
            "Barrenetxea, Méndez y Kubo; y arriba, Oyarzabal." in text
     assert not any(c.isdigit() for c in text)
@@ -62,7 +62,7 @@ def test_a_side_without_a_formation_is_a_plain_list():
     xi = Lineup("Rōnin FC", [[Player(n, n)] for n in (
         "V. Rodríguez", "Cárdenas", "D. Ares", "Josimar Quintero", "S. Louah", "N. Louah")])
     text = elevens_text(Match(1, "FT", "Rōnin FC", "San Lorenzo", 1, 0, home_lineup=xi))
-    assert text == ("Este es el once del Rōnin FC: Rodríguez, Cárdenas, Ares, Josimar Quintero, "
+    assert text == ("Este es el once inicial del Rōnin FC: Rodríguez, Cárdenas, Ares, Josimar Quintero, "
                     "S Louah y N Louah.")
 
 
@@ -192,7 +192,7 @@ def generate(monkeypatch, tmp_path):
     import pipeline.video_assembler as assembler
     import pipeline.voice_generator as voice
 
-    def run(with_xi, without, language="es"):
+    def run(with_xi, without, language="es", squeezed=None, squeezed_secs=None):
         cfg = SimpleNamespace(LANGUAGE=language, system_preamble="", LLM_PROVIDER="x",
                               JUDGE_PROVIDER="x", JUDGE_MODEL="x", AUTO_UPLOAD=False,
                               CONTENT_DIR=tmp_path, IMAGE_DIR=tmp_path, YOUTUBE_PRIVACY="private",
@@ -201,7 +201,9 @@ def generate(monkeypatch, tmp_path):
         ok = {"passed": True, "ok": True, "issues": [], "facts": {"ok": True, "issues": []}}
         monkeypatch.setattr(runner, "BrandProfile", lambda _id: cfg)
         monkeypatch.setattr(runner, "narrate",
-                            lambda *a, **k: drafts.append(1) or f"{HOOK} {BODY}")
+                            lambda *a, **k: drafts.append(1) or (
+                                f"{HOOK} {squeezed}" if squeezed and len(drafts) > 1
+                                else f"{HOOK} {BODY}"))
         monkeypatch.setattr(runner, "youtube_metadata",
                             lambda *a, **k: {"title": "Real Madrid 1-0 Real Sociedad",
                                              "description": ""})
@@ -212,7 +214,8 @@ def generate(monkeypatch, tmp_path):
         monkeypatch.setattr(voice, "synthesize",
                             lambda cfg, text, **k: spoken.append(text) or (tmp_path / "a", []))
         monkeypatch.setattr(runner, "_audio_seconds",
-                            lambda _p: with_xi if "Este es el once" in spoken[-1] else without)
+                            lambda _p: squeezed_secs if squeezed and squeezed in spoken[-1]
+                            else with_xi if "Este es el once" in spoken[-1] else without)
         return runner.run_match("x", _match()), spoken, len(drafts)
     return run
 
@@ -224,12 +227,23 @@ def test_the_elevens_are_read_out_and_not_stored_as_the_models_words(generate):
     assert result["narration"] == f"{HOOK} {BODY}"
 
 
-def test_a_voice_that_runs_over_drops_the_elevens_before_any_goal(generate):
-    """They stay on screen; the goals keep their detail and no LLM is asked."""
+def test_a_voice_that_runs_over_is_squeezed_before_the_elevens_go(generate):
+    """FC Cartagena 1-1 Sevilla went out without its elevens, dropped at 217 s
+    in front of a 142-second script. The script is squeezed first."""
+    result, spoken, drafts = generate(190.0, 171.0, squeezed="Al 20, gol de Mbappé. "
+                                      "Termina 1-0.", squeezed_secs=150.0)
+    assert all("Este es el once" in s for s in spoken)
+    assert result["elevens_read_out"] and result["audio_seconds"] == 150.0
+    assert drafts == 2
+
+
+def test_the_elevens_go_only_when_nothing_else_fits(generate):
+    import pipeline.runner as runner
     result, spoken, drafts = generate(190.0, 171.0)
-    assert [("Este es el once" in s) for s in spoken] == [True, False]
+    assert "Este es el once" in spoken[1]                 # the squeeze kept them
+    assert "Este es el once" not in spoken[-1]
     assert not result["elevens_read_out"] and result["audio_seconds"] == 171.0
-    assert drafts == 1
+    assert drafts == 1 + runner._DURATION_MAX_ATTEMPTS
 
 
 def test_the_passage_is_spanish_so_another_language_goes_without(generate):

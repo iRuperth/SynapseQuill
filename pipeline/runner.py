@@ -222,15 +222,20 @@ def run_match(profile_id: str, match: Match, *,
             on_step("voice", "Synthesising narration voice + subtitles")
             from .change_speech import with_changes
             from .lineup_speech import with_elevens
+            from .narrator import _hides_venue
+            from .opening_speech import with_opening
             from .voice_generator import synthesize
-            # The elevens and the substitutions are read out from the data by the
-            # reel that draws them, in Spanish. They join the script only here:
-            # what is checked, re-checked before an upload and stored is the
-            # narration the model wrote.
-            read = {"elevens": fmt.vertical and cfg.LANGUAGE == "es",
+            # The opening line, the elevens and the substitutions are read out from
+            # the data, in Spanish. They join the script only here: what is checked,
+            # re-checked before an upload and stored is the narration the model
+            # wrote.
+            read = {"opening": cfg.LANGUAGE == "es",
+                    "elevens": fmt.vertical and cfg.LANGUAGE == "es",
                     "changes": fmt.vertical and cfg.LANGUAGE == "es"}
 
             def _spoken(text: str) -> str:
+                if read["opening"]:
+                    text = with_opening(text, match, venue=not _hides_venue(match))
                 if read["elevens"]:
                     text = with_elevens(text, match)
                 if read["changes"]:
@@ -257,22 +262,24 @@ def run_match(profile_id: str, match: Match, *,
             # is bounded by a high safety cap only to avoid hanging forever if the
             # TTS misbehaves — in practice it fits long before then.
             secs = _audio_seconds(audio_path)
-            # First to go, before a word about any goal: the elevens, then the
-            # changes. Both stay on screen either way, and dropping them costs no
-            # LLM call.
-            for part, shown in (("elevens", "the elevens"), ("changes", "the changes")):
-                if secs <= _REEL_MAX_AUDIO_SECS or fmt.key != "reel" or not read[part]:
-                    continue
+
+            def _unread(part: str, shown: str) -> None:
+                """Show `part` without reading it out, when that shortens the voice."""
+                nonlocal spoken, audio_path, subtitles, secs
                 read[part] = False
-                if _spoken(narration) == spoken:
-                    continue
-                on_step("duration", f"Voiceover is {secs:.0f}s — showing {shown} "
-                                    "without reading them out")
-                spoken = _spoken(narration)
-                audio_path, subtitles = synthesize(cfg, spoken)
-                secs = _audio_seconds(audio_path)
-            result["elevens_read_out"] = read["elevens"] and with_elevens(narration, match) != narration
-            result["changes_read_out"] = read["changes"] and bool(match.subs)
+                if _spoken(narration) != spoken:
+                    on_step("duration", f"Voiceover is {secs:.0f}s — showing {shown} "
+                                        "without reading them out")
+                    spoken = _spoken(narration)
+                    audio_path, subtitles = synthesize(cfg, spoken)
+                    secs = _audio_seconds(audio_path)
+
+            # First to go: the changes, which stay on screen as cards and cost no
+            # LLM call. The elevens are NOT next — FC Cartagena 1-1 Sevilla went out
+            # without them, dropped at 217 s for a 142-second script — the script is
+            # squeezed first, below, and they go only if nothing else fits.
+            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["changes"]:
+                _unread("changes", "the changes")
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel":
                 on_step("duration", f"Voiceover is {secs:.0f}s — trimming to fit "
                                     f"under 2:59")
@@ -324,6 +331,10 @@ def run_match(profile_id: str, match: Match, *,
                 spoken = _spoken(narration)
                 audio_path, subtitles = synthesize(cfg, spoken)
                 secs = _audio_seconds(audio_path)
+            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["elevens"]:
+                _unread("elevens", "the elevens")
+            result["elevens_read_out"] = read["elevens"] and with_elevens(narration, match) != narration
+            result["changes_read_out"] = read["changes"] and bool(match.subs)
             result["audio_seconds"] = round(secs, 1)
             if fmt.key == "reel" and secs > _REEL_MAX_AUDIO_SECS:
                 # Should be unreachable in practice; logged so it never passes

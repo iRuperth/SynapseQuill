@@ -1,7 +1,7 @@
 """
 lineup_speech.py — the starting elevens, said out loud.
 
-"Este es el once del Espanyol: en la portería, Fortuño; en defensa, Hartman,
+"Este es el once inicial del Espanyol: en la portería, Fortuño; en defensa, Hartman,
 Drkusic y Riedel; ..." Written here and not by the LLM: it is twenty-two names
 to be copied exactly, which a model can only get wrong — one left out, one
 misspelt and the fact check throws the whole draft away — and which would cost
@@ -107,7 +107,7 @@ def spoken_elevens(match: Match) -> list[tuple[Lineup, list[Piece]]]:
     for xi in (match.home_lineup, match.away_lineup):
         if xi is None:
             continue
-        opening = "Y este, el" if out else "Este es el once"
+        opening = "Y este es el once inicial" if out else "Este es el once inicial"
         pieces: list[Piece] = [(f"{opening} {_of_team(xi.team)}:", None)]
         if xi.formation:
             lines = _lines(xi)
