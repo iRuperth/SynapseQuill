@@ -72,6 +72,21 @@ def test_a_change_the_voice_skips_never_cuts_into_a_goal():
     assert scenes[3].end - scenes[3].start >= 2.0
 
 
+def test_a_change_the_voice_skips_waits_for_the_shout_of_the_goal_before_it():
+    """A shout that closes a long sentence is still that goal's moment. The card
+    of a change nobody mentions used to end the goal's scene before it, and the
+    ball went in a second after the scene opened: Leão's 87th-minute goal for
+    Portugal against Uzbekistan hit the net five seconds before "¡GOOOL!"."""
+    long_goal = ("En el 20, Lamine Yamal recibe en la derecha, encara a su marcador, "
+                 "se va hacia dentro, levanta la cabeza, amaga el centro y saca un "
+                 "zurdazo al palo largo, ¡GOOOL!")
+    subs, total = _cues(*TOLD[:2], long_goal, TOLD[4], *TOLD[5:])
+    scenes = build(_match(), subs, total)
+    goal = next(s for s in scenes if s.kind == "goal")
+    assert goal.impact >= subs[2]["end"] - 1.0
+    assert all(s.start >= goal.impact + 1.0 for s in scenes if s.kind == "sub")
+
+
 def test_added_time_is_told_in_order():
     m = _match(goals=[Goal("A", "Barcelona", "45+2", "Normal Goal"),
                       Goal("B", "Barcelona", "90+6", "Normal Goal")],

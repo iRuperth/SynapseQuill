@@ -56,6 +56,9 @@ _MIN = {"hook": 2.2, "lineup": 1.5, "goal": 2.0, "card": 1.6, "miss": 2.0, "sub"
 # the voice skipped gets on screen, after the goal before it has had its own.
 _LINEUP_GOOD = 2.6
 _UNSAID_SUB, _AFTER_EVENT = 1.8, 4.5
+# ... and never before the moment that event turns on (a goal's shout, the word
+# that says a penalty was missed or a red shown) has been on screen this long.
+_AFTER_IMPACT = 1.2
 # The final card with the statistics on it. The voice no longer reads them out,
 # so nothing else holds the card while they are read.
 _FINAL_WITH_STATS = 5.0
@@ -295,12 +298,19 @@ def _settle(kinds: list[str], wanted: list[float], total: float,
     return starts
 
 
-def _place_unsaid_changes(events, wanted: list[float | None], t_first: float,
-                          t_final: float) -> None:
+def _place_unsaid_changes(events, wanted: list[float | None], impacts: list[float | None],
+                          t_first: float, t_final: float) -> None:
     """Give a change the voice never mentions a short card right before whatever
     comes next, when the event before it has had its time; otherwise leave it
     out (its slot stays None). Spreading it evenly, as a goal is, would cut a
-    goal's scene while the voice is still telling it."""
+    goal's scene while the voice is still telling it.
+
+    The event before has had its time only once its moment is past, not merely
+    _AFTER_EVENT after it opened: a goal whose shout closes a long sentence
+    would otherwise end before "¡GOOOL!", and the scene, finding its shout
+    outside it, puts the ball in the net a second after it opens — 33 goals in
+    27 of the published reels, Leão's 87th-minute goal for Portugal against
+    Uzbekistan five seconds early, under a 90+2' change."""
     i = 0
     while i < len(events):
         if wanted[i] is not None or events[i][0] != "sub":
@@ -309,11 +319,15 @@ def _place_unsaid_changes(events, wanted: list[float | None], t_first: float,
         j = i
         while j < len(events) and wanted[j] is None and events[j][0] == "sub":
             j += 1
-        prev = next((wanted[k] for k in range(i - 1, -1, -1) if wanted[k] is not None),
-                    t_first)
+        before = next((k for k in range(i - 1, -1, -1) if wanted[k] is not None), None)
+        free = t_first + _AFTER_EVENT
+        if before is not None:
+            free = wanted[before] + _AFTER_EVENT
+            if impacts[before] is not None:
+                free = max(free, impacts[before] + _AFTER_IMPACT)
         nxt = next((wanted[k] for k in range(j, len(events)) if wanted[k] is not None), t_final)
         n = j - i
-        if nxt - prev >= _AFTER_EVENT + n * _UNSAID_SUB:
+        if nxt - n * _UNSAID_SUB >= free:
             for k in range(i, j):
                 wanted[k] = nxt - (j - k) * _UNSAID_SUB
         i = j
@@ -493,7 +507,7 @@ def build(match: Match, subtitles: list[dict], total: float, *,
         frac = (i - prev[0]) / (nxt[0] - prev[0])
         wanted[i] = prev[1] + (nxt[1] - prev[1]) * frac
 
-    _place_unsaid_changes(events, wanted, t_first, t_final)
+    _place_unsaid_changes(events, wanted, impacts, t_first, t_final)
     shown = [e for e in range(len(events)) if wanted[e] is not None]
 
     # The elevens go between the hook and the first thing that happens.
