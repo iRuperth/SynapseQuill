@@ -119,3 +119,18 @@ def test_a_minute_said_once_to_open_its_own_goal_is_not_anticipation():
             "remata a quemarropa con la derecha al rincón inferior derecho tras un córner. "
             "Y termina 0-1.")
     assert not any("before its event" in i for i in _issues(_betis(), told))
+
+
+def test_a_hat_trick_needs_three_goals_by_one_player():
+    """Gabriel Jesus scored two of Barcelona's three at Zaragoza."""
+    m = Match(4, "FT", "Real Zaragoza", "Barcelona", 0, 3, goals=[
+        Goal("Gabriel Jesus", "Barcelona", "7", "Normal Goal"),
+        Goal("Karim Adeyemi", "Barcelona", "12", "Normal Goal"),
+        Goal("Gabriel Jesus", "Barcelona", "42", "Normal Goal")])
+    told = (OPEN + "Al 42, Gabriel Jesus cabecea al rincón, ¡GOOOL!, completando el "
+            "hat-trick. Y termina 0-3.")
+    assert any("hat-trick" in i for i in _issues(m, told))
+    assert not any("needs" in i for i in _issues(m, told.replace("el hat-trick", "su doblete")))
+    title = "Hat-trick de Gabriel Jesus, Barcelona 3-0 Real Zaragoza"
+    assert any("hat-trick" in i for i in
+               facts_check(m, title, ordered_score=False, summary=True)["issues"])

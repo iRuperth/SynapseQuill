@@ -1175,6 +1175,29 @@ def _anticipation_issues(match: Match, text: str) -> list[str]:
             "at its event"]
 
 
+# How many goals one player needs for each word. A team's "manita" is not here.
+_TALLY = {"doblete": 2, "hat-trick": 3, "hat trick": 3, "hattrick": 3, "triplete": 3,
+          "poker": 4, "repoker": 5}
+_TALLY_SAID = re.compile(r"\b(" + "|".join(re.escape(k) for k in _TALLY) + r")\b")
+
+
+def _tally_issues(match: Match):
+    """A hat-trick nobody scored. Zaragoza 0-3 Barcelona had Gabriel Jesus
+    "completando el hat-trick" with his second goal — the third was Adeyemi's —
+    and the judge let it through."""
+    scored: dict[str, int] = {}
+    for g in match.goals:
+        if "Own" not in (g.kind or ""):
+            scored[g.player] = scored.get(g.player, 0) + 1
+    most = max(scored.values(), default=0)
+
+    def check(text: str) -> list[str]:
+        return [f"'{m.group(1)}' needs {_TALLY[m.group(1)]} goals by one player, "
+                f"and nobody scored more than {most}"
+                for m in _TALLY_SAID.finditer(_fold(text)) if _TALLY[m.group(1)] > most]
+    return check
+
+
 # An ellipsis right after a word that cannot end a phrase: the sentence was cut
 # off. "El árbitro muestra la amarilla a… Y termina 0-3" went out that way; a
 # pause before a shout ("y… ¡AL PALO!", "es… ¡Senne Lammens!") is style.
@@ -1290,6 +1313,7 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     issues += _name_spelling_issues(match, text)
     issues += _invented_name_issues(match, text)
     issues += _garbled_team_issues(match, text)
+    issues += _tally_issues(match)(norm)
     # _base_lang, not a raw startswith: a profile configured as "spanish" or
     # "castellano" is Spanish everywhere else in this file and was silently
     # losing the grammar check here alone.
