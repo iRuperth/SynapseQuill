@@ -297,3 +297,29 @@ def test_a_dead_backup_costs_the_changes_and_not_the_match():
     pair.backup.fixtures_on = lambda day=None: 1 / 0
     m = pair.fixture("acta")
     assert m is acta and m.subs == []
+
+
+def test_a_number_the_two_sources_disagree_on_renames_nobody():
+    """Viladecavalls 1-2 Rōnin: the backup's numbers for a side were not the
+    acta's, and by number alone "G. Costa" came on as Pol Homs Mayor, who had
+    started and scored, and "A. Montero" as a "Raul" already on the pitch."""
+    acta, site = _both()
+    acta.home_lineup.bench += [Player("Raul Garcia Vila", "Raul Garcia Vila", "31"),
+                               Player("Aitor Montero Gomez", "Aitor Montero Gomez", "33"),
+                               Player("Marc Serra Puig", "Marc Serra Puig", "32")]
+    site.home_lineup.bench += [Player("A. Montero", "A. Montero", "31"),
+                               Player("X. Pujol", "X. Pujol", "32")]
+    site.subs = [Sub("A. Montero", "S. Louah", "Rōnin FC", "60"),
+                 Sub("X. Pujol", "Filler 40", "Rōnin FC", "75")]
+    m = _pair([acta], [site]).fixture("acta")
+    assert [(s.on, s.off) for s in m.subs] == [
+        ("Aitor Montero Gomez", "Sofian Louah Mhand Yamna"),   # by name, not by number
+        ("X. Pujol", "Filler 40")]                              # nobody agrees: as written
+
+
+def test_an_eleven_is_not_labelled_with_the_other_sources_names_when_they_disagree():
+    acta, site = _both()
+    acta.home_lineup.players[0].name = "Pol Homs Mayor"        # the backup's no. 20 is S. Louah
+    m = _pair([acta], [site]).fixture("acta")
+    assert "S. Louah" not in [p.label for p in m.home_lineup.players]
+    assert m.subs[0].off == "S. Louah"

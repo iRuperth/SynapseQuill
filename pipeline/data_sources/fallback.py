@@ -34,9 +34,9 @@ result for.
 WHAT THE ACTA LEAVES OUT. It lists both elevens but no substitution, and the
 backup's page has every one with its minute. So a match narrated from the acta
 borrows them from the backup's page of the same day (see _complete), under the
-acta's own spelling of each player — the shirt number is what ties the two lists
-together — or a goal by "Sofian Louah Mhand Yamna" would be followed by "S.
-Louah" coming off.
+acta's own spelling of each player — the shirt number and the surname together
+are what tie the two lists — or a goal by "Sofian Louah Mhand Yamna" would be
+followed by "S. Louah" coming off.
 
 ONE MATCH PER DAY is the assumption this whole module rests on, and it is only
 sound because both legs follow a SINGLE CLUB: a football club plays at most one
@@ -46,6 +46,8 @@ Recreativa San Feliu Llobregat" against "Pª Rec San Feliu Llobregat"). Do not
 reuse this for a whole-league feed.
 """
 
+import re
+import unicodedata
 from datetime import UTC, datetime, timedelta
 
 from pipeline.lineups import rows_by_number
@@ -88,22 +90,59 @@ def _numbered(lineup: Lineup | None) -> dict:
     return {p.number: p for p in squad if p.number and numbers.count(p.number) == 1}
 
 
+def _words(name: str) -> list[str]:
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z]+", plain)
+
+
+def _agree(short: str, full: str) -> bool:
+    """Whether the backup's "G. Nolla" or "Dani Pérez" can be the acta's "Gerard
+    Nolla i Salvans" or "Daniel Perez Agudo": its surname is one of the acta's
+    words, and an initial before it starts another."""
+    s, f = _words(short), _words(full)
+    if not s or s[-1] not in f:
+        return False
+    return len(s) == 1 or len(s[0]) > 1 or any(w.startswith(s[0]) for w in f if w != s[-1])
+
+
 def _same_player(mine: Lineup | None, theirs: Lineup | None) -> dict[str, str]:
-    """The backup's spelling of each player -> the primary's, by shirt number.
-    A name two of the side's players share ("A. Romanos", twice) maps to nobody."""
+    """The backup's spelling of each player -> the primary's: the one under the
+    same shirt number when the names agree, otherwise the only player of the
+    side whose name does.
+
+    The number alone is not enough. The two sources disagree on a rival's
+    numbers in two of the five matches both have, and matching on it gave
+    Viladecavalls 1-2 Rōnin "Pol Homs Mayor comes on" for "G. Costa" — Homs had
+    started and scored — and a 61' card with "Raul" coming on twice. A name two
+    of the side's players share ("A. Romanos", twice), or one that nobody's
+    agrees with, maps to nobody and keeps the backup's spelling."""
     ours = _numbered(mine)
+    squad = _squad(mine)
     spelled = [p.name for p in _squad(theirs)]
-    return {p.name: ours[n].name for n, p in _numbered(theirs).items()
-            if n in ours and spelled.count(p.name) == 1}
+    out = {}
+    for p in _squad(theirs):
+        if spelled.count(p.name) != 1:
+            continue
+        same = ours.get(p.number) if p.number else None
+        if same is not None and _agree(p.name, same.name):
+            out[p.name] = same.name
+            continue
+        named = [q for q in squad if _agree(p.name, q.name)]
+        if len(named) == 1:
+            out[p.name] = named[0].name
+    taken = list(out.values())
+    return {k: v for k, v in out.items() if taken.count(v) == 1}
 
 
 def _borrow_positions(mine: Lineup, theirs: Lineup) -> None:
     """Lay the primary's eleven out by the squad positions the backup files its
-    players under, when it has them and both agree on who started."""
+    players under, when it has them and both agree on who started — by number
+    and by name, since the label drawn under each shirt is the backup's too."""
     known = {n: p for n, p in _numbered(theirs).items() if p in theirs.players}
     eleven = mine.players
     if not any(p.position for p in known.values()) or \
-            {p.number for p in eleven} != set(known):
+            {p.number for p in eleven} != set(known) or \
+            not all(_agree(known[p.number].name, p.name) for p in eleven):
         return
     for p in eleven:
         p.position, p.label = known[p.number].position, known[p.number].label
