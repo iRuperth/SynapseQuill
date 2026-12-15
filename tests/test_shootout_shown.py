@@ -64,3 +64,22 @@ def test_the_shootout_is_said_first(monkeypatch):
                         lambda messages, **k: asked.setdefault("m", messages) and "ok")
     narrator.narrate(_match(), language="en")
     assert "settled on penalties, and who went through" in asked["m"][0]["content"]
+
+
+def test_the_final_card_comes_up_with_the_shootout():
+    """FC Cartagena 1-1 Sevilla kept its last booking on screen through every kick."""
+    from pipeline.match_monitor import Card
+    m = _match(cards=[Card("Daniel Perejón", "Antequera CF", "120", "Yellow")])
+    told = ["Al 20, Gerard Moreno marca, ¡GOOOL!", "Al 61, Adrià Gené empata, ¡GOOOL!",
+            "Al 120, amarilla para Daniel Perejón.",
+            "En la tanda de penaltis, Pape Gueye falla y Alberto Moleiro también.",
+            "Y termina 1 a 1; el Antequera pasa 4-2 en los penaltis.",
+            "¿Quién merecía avanzar? ¡Comenten y síguenos!"]
+    cues, t = [], 0.0
+    for sentence in told:
+        d = len(sentence.split()) / 3.0
+        cues.append({"start": t, "end": t + d, "text": sentence})
+        t += d + 0.2
+    final = next(s for s in build(m, cues, t) if s.kind == "final")
+    # During the kicks, not at "Y termina" after them.
+    assert cues[3]["start"] - 0.5 <= final.start < cues[3]["end"]

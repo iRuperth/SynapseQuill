@@ -407,6 +407,13 @@ def build(match: Match, subtitles: list[dict], total: float, *,
     anchored = [p for p in picks if p is not None]
     after = anchored[-1] + 1 if anchored else len(toks) // 3
     final_i = _first(toks, _FINAL_WORDS, after)
+    # A shoot-out is told after the last event and before the closing. The final
+    # card, "PENALTIS 0-2" on it, comes up as the voice reaches the kicks: FC
+    # Cartagena 1-1 Sevilla kept its last booking on screen through all of them.
+    if match.went_to_penalties or match.status == "PEN":
+        kicks = _first(toks, {"tanda", "penaltis", "penales", "penalties"}, after)
+        if kicks is not None and (final_i is None or kicks < final_i):
+            final_i = kicks
     if final_i is None:
         final_i = _first(toks, {"posesion"}, after)
     cta_i = _first(toks, _CTA_WORDS, (final_i if final_i is not None else after) + 1)
