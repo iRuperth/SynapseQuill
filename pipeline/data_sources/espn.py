@@ -25,6 +25,7 @@ from pipeline.lineups import formation_from, rows_by_formation, rows_by_number
 from pipeline.match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Player, Sub
 
 from .base import FootballDataSource
+from .crests import crest_for
 
 # A knockout tie can end in normal time (STATUS_FULL_TIME / STATUS_FINAL), after
 # extra time (STATUS_FINAL_AET), or on penalties (STATUS_FINAL_PEN). ALL of these
@@ -70,6 +71,15 @@ def _colors(competitor: dict) -> tuple[str, ...]:
     """A competitor's team colours, primary first ('C8142F', '000000')."""
     team = competitor.get("team") or {}
     return tuple(c for c in (team.get("color"), team.get("alternateColor")) if c)
+
+
+def _crest(competitor: dict, slug: str) -> str:
+    """A competitor's crest, from ESPN or — for the small Copa del Rey clubs
+    ESPN has none for, Zamora CF among them — from TheSportsDB by name."""
+    team = competitor.get("team") or {}
+    logos = team.get("logos") or []
+    url = (logos[0].get("href") if logos else team.get("logo")) or ""
+    return url or crest_for(team.get("displayName", ""), slug)
 
 
 def _round_slug(season_name: str | None) -> str:
@@ -329,10 +339,7 @@ class EspnSource(FootballDataSource):
             home=_name(home), away=_name(away),
             home_goals=_score(home), away_goals=_score(away),
             home_pens=_pens(home), away_pens=_pens(away),
-            home_logo=(home.get("team") or {}).get("logos", [{}])[0].get("href", "")
-            if (home.get("team") or {}).get("logos") else (home.get("team") or {}).get("logo", ""),
-            away_logo=(away.get("team") or {}).get("logos", [{}])[0].get("href", "")
-            if (away.get("team") or {}).get("logos") else (away.get("team") or {}).get("logo", ""),
+            home_logo=_crest(home, self.slug), away_logo=_crest(away, self.slug),
             venue=venue.get("fullName", "") or "",
             city=(venue.get("address") or {}).get("city", "") or "",
             country=(venue.get("address") or {}).get("country", "") or "",
