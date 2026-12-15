@@ -524,7 +524,8 @@ def _shirt_name(athlete: dict) -> str:
     """The surname, or the whole name when the surname alone would not be him:
     a "Júnior", or somebody known by another name altogether (ESPN files Peque,
     of Sevilla, under "Fernández")."""
-    full, last = athlete.get("displayName", ""), athlete.get("lastName") or ""
+    full = (athlete.get("displayName") or "").strip()
+    last = (athlete.get("lastName") or "").strip()
     folded = unicodedata.normalize("NFKD", last).encode("ascii", "ignore").decode().lower()
     return last if last and last in full and folded.strip(".") not in _NOT_A_SURNAME else full
 

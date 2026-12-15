@@ -83,6 +83,7 @@ def test_a_team_takes_the_article_a_commentator_gives_it(team, said):
     ({"displayName": "Thibaut Courtois", "lastName": "Courtois"}, "Courtois"),
     ({"displayName": "Luiz Júnior", "lastName": "Júnior"}, "Luiz Júnior"),
     ({"displayName": "Vinícius Júnior"}, "Vinícius Júnior"),
+    ({"displayName": "Pedro Felipe ", "lastName": ""}, "Pedro Felipe"),
     ({"displayName": "Peque", "lastName": "Fernández"}, "Peque"),
     ({"displayName": "Frenkie de Jong", "lastName": "de Jong"}, "de Jong"),
 ])
