@@ -1014,6 +1014,181 @@ def _wrong_latin_language(text: str, language: str) -> str:
     return ""
 
 
+# ── What a narration may not add to the facts ────────────────────────────
+# Each of these is a slip the judge let through on a real script, and each is
+# decidable from the text: the judge is a backstop, not the only gate.
+
+_CORNER_WORDS = re.compile(r"\bcorner|\bsaque de esquina|\btiro de esquina")
+_BREAK_WORDS = re.compile(r"\bcontragolpe|\bcontraataque|\ba la contra\b|\buna contra\b")
+# Word-bounded: "golpea el travesaño" is no goal.
+_GOAL_SAID = re.compile(r"\bgo+l(?:azo|es)?\b|\bmarca\b|\banota\b|\bla clava\b")
+_ORIGIN_SAID = {"corner": "from a corner", "fast_break": "on the break",
+                "set_piece": "from a set piece", "": "from open play"}
+
+
+def _origin_issues(match: Match, text: str) -> list[str]:
+    """A goal told as coming from a corner, or on the break, when the data says
+    otherwise. Zaragoza 0-3 Barcelona went out with Gabriel Jesus's third "tras
+    un tiro de esquina", where ESPN has "a cross following a set piece
+    situation" — a free kick on the right — and the judge let it through.
+
+    Read only in a sentence that tells this goal and no other: the scorer named
+    with a goal word or the goal's minute, and no other scorer beside him. A
+    scorer of two is read only where this goal's minute is said: Dembélé's first
+    against Slovan came from a corner, his second did not."""
+    from pipeline.goal_play import parse
+    from pipeline.scene_timeline import minute_num
+    folded = _fold(text)
+    issues = []
+    for g in match.goals:
+        situation = parse(g.description or "", g.kind).situation
+        for s, e in _name_windows(g.player, folded):
+            if _is_assist_mention(folded, s):
+                continue
+            ends = [m.start() for m in _SENT_END.finditer(folded)]
+            lo = max([i + 1 for i in ends if i < s], default=0)
+            hi = min([i for i in ends if i >= e], default=len(folded))
+            sentence = folded[lo:hi]
+            if any(o is not g and o.player != g.player
+                   and any(lo <= a < hi for a, _ in _name_windows(o.player, folded))
+                   for o in match.goals):
+                continue
+            said_minute = re.search(rf"\b{minute_num(g.minute)}\b", sentence)
+            if sum(o.player == g.player for o in match.goals) > 1:
+                if not said_minute:
+                    continue
+            elif not (_GOAL_SAID.search(sentence) or said_minute):
+                continue
+            for said, words in (("corner", _CORNER_WORDS), ("fast_break", _BREAK_WORDS)):
+                if situation != said and words.search(sentence):
+                    issues.append(f"{g.player}'s {g.minute}' goal came "
+                                  f"{_ORIGIN_SAID[situation]}, not "
+                                  f"{_ORIGIN_SAID[said]}")
+    return issues
+
+
+_VAR_SAID = re.compile(r"\bvar\b|\bmonitor\b")
+
+
+def _var_issues(match: Match, text: str) -> list[str]:
+    """A VAR review the facts never mention. Zaragoza 0-3 Barcelona: "el VAR
+    revisa y el árbitro muestra la roja a João Cancelo", for a red card that
+    ESPN reports with no review and no reason at all."""
+    if not _VAR_SAID.search(_fold(text)):
+        return []
+    facts = [*(match.notes or []), *(g.description or "" for g in match.goals),
+             *(c.reason or "" for c in match.cards), *(p.description for p in match.missed_pens)]
+    if any(re.search(r"\bVAR\b|review|overturned|disallowed|ruled out", f, re.IGNORECASE)
+           for f in facts):
+        return []
+    return ["a VAR review is not in the facts — do not invent one"]
+
+
+_COUNT = {"un": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6,
+          "siete": 7, "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12,
+          "trece": 13, "catorce": 14, "quince": 15, "dieciseis": 16, "diecisiete": 17,
+          "dieciocho": 18, "diecinueve": 19, "veinte": 20, "veinticinco": 25, "treinta": 30}
+_RIGHT_AFTER = re.compile(r"[\s,]*(?:en el|al|el|a los)\s+(\d{1,3})\b")
+_RELATIVE_MINUTE = re.compile(
+    r"\b(" + "|".join(_COUNT) + r"|\d{1,2})\s+minutos?\s+(?:despues|mas tarde)\b"
+    r"|\bal minuto siguiente\b")
+
+
+def _relative_minute_issues(match: Match, text: str) -> list[str]:
+    """A minute counted from another event that does not add up. "Cuatro
+    minutos más tarde" after the 49th told a 55th-minute booking, and "tres
+    minutos después, al 12" followed a card at 10. The sum is checked against
+    the minute the same sentence states, or failing that against the events of
+    the players it names; what nothing pins down is left alone."""
+    from pipeline.scene_timeline import minute_num
+    folded = _fold(text)
+    events = [(e.minute, e.player) for e in [*match.goals, *match.cards, *match.missed_pens]]
+    ends = [m.start() for m in _SENT_END.finditer(folded)]
+    marks = sorted([(m.start(), "abs", m) for m in _MINUTE_SAID.finditer(folded)]
+                   + [(m.start(), "rel", m) for m in _RELATIVE_MINUTE.finditer(folded)],
+                   key=lambda x: x[0])
+    issues, current = [], None
+    for at, kind, m in marks:
+        if kind == "abs":
+            current = int(m.group(1))
+            continue
+        if current is None:
+            continue
+        n = 1 if m.group(1) is None else _COUNT.get(m.group(1)) or int(m.group(1))
+        expected = current + n
+        hi = min([i for i in ends if i >= m.end()], default=len(folded))
+        # The minute said right after it ("tres minutos después, al 12"), or the
+        # first player of an event named after it in the same sentence.
+        right = _RIGHT_AFTER.match(folded, m.end())
+        stated = int(right.group(1)) if right else None
+        named = sorted((a, minute) for minute, player in events
+                       for a, _ in _all_name_spans(player, folded) if m.end() <= a < hi)
+        told = [minute for a, minute in named if a == named[0][0]] if named else []
+        # Added time is said many ways ("90+2", "en el descuento"): not checked.
+        if expected > 90 or any("+" in str(x) for x in told):
+            current = None
+            continue
+        if stated is not None:
+            wrong = stated != expected
+            current = stated
+        elif told:
+            wrong = expected not in {minute_num(x) for x in told}
+            current = expected if not wrong else minute_num(told[0])
+        else:
+            current = expected
+            continue
+        if wrong:
+            issues.append(f"'{m.group(0)}' after the {expected - n}' makes {expected}', "
+                          "which is not the minute of what follows — say each event's "
+                          "own minute ('al 12', 'en el 66')")
+    return issues
+
+
+_MINUTE_SAID = re.compile(r"\b(?:minuto|al|el|del|a los)\s+(\d{1,3})\b(?!\s*[-:]\s*\d)")
+
+
+def _anticipation_issues(match: Match, text: str) -> list[str]:
+    """A minute said before anything happens, and then again at its event:
+    "desde el minuto 33, el equipo verdiblanco tomó las riendas", then "al
+    minuto 33, tras un córner…". Read up to the sentence that names the first
+    player of an event; a minute said there once is the event's own lead-in
+    ("¡al minuto 1, GOOOL del Atlético!" before naming Barrios)."""
+    from pipeline.scene_timeline import minute_num
+    folded = _fold(text)
+    players = [*(g.player for g in match.goals), *(c.player for c in match.cards),
+               *(p.player for p in match.missed_pens)]
+    starts = [s for p in players for s, _ in _all_name_spans(p, folded)]
+    if not starts:
+        return []
+    first = min(starts)
+    head = folded[:max([m.start() + 1 for m in _SENT_END.finditer(folded, 0, first)],
+                       default=0)]
+    minutes = {str(minute_num(m)) for m in
+               [*(g.minute for g in match.goals), *(c.minute for c in match.cards),
+                *(p.minute for p in match.missed_pens)]}
+    again = {m.group(1) for m in _MINUTE_SAID.finditer(folded, len(head))}
+    said = next((m.group(1) for m in _MINUTE_SAID.finditer(head)
+                 if m.group(1) in minutes and m.group(1) in again), None)
+    if said is None:
+        return []
+    return [f"the {said}' is said before its event — say each minute once, "
+            "at its event"]
+
+
+# An ellipsis right after a word that cannot end a phrase: the sentence was cut
+# off. "El árbitro muestra la amarilla a… Y termina 0-3" went out that way; a
+# pause before a shout ("y… ¡AL PALO!", "es… ¡Senne Lammens!") is style.
+_CUT_OFF = re.compile(r"\b(?:a|al|de|del|el|la|los|las|un|una|por|para|con|sin|sobre|"
+                      r"en|entre|hacia|hasta|desde)\s*(?:…|\.\.\.)(?!\s*¡)")
+
+
+def _unfinished_issues(text: str) -> list[str]:
+    m = _CUT_OFF.search(_fold(text))
+    if m is None:
+        return []
+    return [f"an unfinished sentence ('{m.group(0).strip()}') — finish every sentence"]
+
+
 def facts_check(match: Match, text: str, language: str = "es", *,
                 ordered_score: bool = True, summary: bool = False) -> dict:
     """Cheap, deterministic verification against the raw match data.
@@ -1120,6 +1295,13 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     # losing the grammar check here alone.
     if _base_lang(language) == "es":
         issues += _grammar_issues(norm)
+    # A narration, not a title and description: what it may not add to the facts.
+    if not summary:
+        issues += _origin_issues(match, norm)
+        issues += _var_issues(match, norm)
+        issues += _relative_minute_issues(match, norm)
+        issues += _anticipation_issues(match, norm)
+        issues += _unfinished_issues(norm)
 
     # Free-prose invention beyond these (a player neither scoring nor carded,
     # invented causes) is left to the LLM-judge layer below.
