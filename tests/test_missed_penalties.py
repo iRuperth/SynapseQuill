@@ -63,14 +63,27 @@ def test_a_shootout_kick_is_not_a_penalty_of_the_match():
     assert _missed_penalties({"keyEvents": [_event(PUADO, shootout=True)]}) == []
 
 
+def _said(text, minute):
+    return {"text": text, "time": {"displayValue": minute}}
+
+
 def test_the_notes_keep_how_it_was_won_and_not_the_miss_twice():
-    notes = _key_notes({"commentary": [
-        {"text": "Penalty Espanyol. Roberto Fernández draws a foul in the penalty area.",
-         "time": {"displayValue": "90'+1'"}},
-        {"text": YAMAL, "time": {"displayValue": "23'"}},
-        {"text": PINO, "time": {"displayValue": "90'+3'"}}]})
-    assert notes == ["90+1 · Penalty Espanyol. Roberto Fernández draws a foul in the penalty "
-                     "area."]
+    won = "Penalty Espanyol. Roberto Fernández draws a foul in the penalty area."
+    notes = _key_notes({"keyEvents": [_event(PUADO)],
+                        "commentary": [_said(won, "90'+1'"), _said(PUADO, "90'+7'")]})
+    assert notes == [f"90+1 · {won}"]
+
+
+def test_the_misses_of_a_shootout_are_still_told():
+    """ESPN has them in the commentary alone. CE Europa 4-4 Rayo Vallecano was
+    decided by three of them, and they must survive however many notes the two
+    hours before them left."""
+    var = "VAR Decision: No Goal."
+    kicks = [PINO, "Penalty missed. Andrei Ratiu (Rayo Vallecano) right footed shot is too high."]
+    notes = _key_notes({"keyEvents": [], "commentary": [
+        *[_said(var, f"{m}'") for m in range(10, 90, 10)], *[_said(k, "120'") for k in kicks]]})
+    assert notes[:6] == [f"{m} · {var}" for m in range(10, 70, 10)]
+    assert notes[6:] == [f"Penalty shoot-out · {k}" for k in kicks]
 
 
 @pytest.mark.parametrize("text, where, inside", [

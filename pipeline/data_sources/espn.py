@@ -417,8 +417,9 @@ def _team_stats(summary: dict) -> dict:
 # Commentary lines worth surfacing that the goal/card key-events miss: a VAR
 # overturn, a goal off the woodwork, and HOW a penalty was won (who drew it /
 # who conceded it in the box). Matched on ESPN's own wording so nothing is
-# invented; capped to keep the facts block tight. A penalty that was not scored
-# is NOT here: it is an event of its own, see _missed_penalties.
+# invented; capped to keep the facts block tight. A penalty of the match that was
+# not scored is NOT here: it is an event of its own, see _missed_penalties. The
+# kicks of a shoot-out are, because the commentary is the only place ESPN has them.
 _NOTE_RE = re.compile(
     r"\b(VAR|overturned|disallowed|ruled out|hits the (?:post|bar|crossbar)|"
     r"off the (?:post|bar|crossbar)|draws a foul in the penalty area|"
@@ -428,18 +429,23 @@ _NOT_SCORED = re.compile(r"^\s*penalty (?:saved|missed)\b", re.IGNORECASE)
 
 def _key_notes(summary: dict, limit: int = 6) -> list[str]:
     """Short factual notes from the play-by-play commentary that the key events
-    don't carry (VAR, woodwork, how a penalty was won). Each is 'minute · text',
-    in chronological order, capped at `limit`."""
+    don't carry (VAR, woodwork, how a penalty was won, who missed in a shoot-out).
+    Each is 'minute · text', in chronological order, capped at `limit` — the
+    shoot-out apart, which is decided by its misses and told whole."""
+    told = {" ".join((ke.get("text") or "").split()) for ke in summary.get("keyEvents") or []}
     notes: list[str] = []
+    kicks: list[str] = []
     for c in summary.get("commentary") or []:
-        text = (c.get("text") or "").strip()
-        if not text or not _NOTE_RE.search(text) or _NOT_SCORED.match(text):
+        text = " ".join((c.get("text") or "").split())
+        if not text:
             continue
-        minute = _minute(c.get("time"), "")
-        notes.append(f"{minute} · {text}" if minute else text)
-        if len(notes) >= limit:
-            break
-    return notes
+        if _NOT_SCORED.match(text):
+            if text not in told:
+                kicks.append(f"Penalty shoot-out · {text}")
+        elif len(notes) < limit and _NOTE_RE.search(text):
+            minute = _minute(c.get("time"), "")
+            notes.append(f"{minute} · {text}" if minute else text)
+    return notes + kicks
 
 
 # ---------------------------------------------------------------------------
@@ -467,7 +473,7 @@ def _missed_penalties(summary: dict) -> list[MissedPenalty]:
     (a "Penalty - Missed" whose text reads "Penalty saved"). A terse line like
     "Jon Arrasate (Atlético Tordesillas) Penalty - Saved at 86'" is skipped: the
     player it names is the goalkeeper, and the taker is not given. A shoot-out
-    kick is not a key event, so none of these is one.
+    kick is never a key event, so none of these is one; _key_notes has those.
     """
     out = []
     for ke in summary.get("keyEvents") or []:
