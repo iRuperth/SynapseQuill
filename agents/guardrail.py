@@ -611,14 +611,14 @@ def _fact_name_tokens(match: Match) -> set:
     # facts as inventions — "Brahim Díaz" for a VAR-overturned goal — on a third
     # of everything the channel had already published.
     parts += list(match.notes or [])
-    # Everyone who started, sat on the bench, was substituted or missed a
-    # penalty is in the data too, and the narrator is handed most of them.
+    # Whoever was substituted or missed a penalty is handed to the narrator too.
+    # The elevens and the benches are not: the reel reads those out itself, after
+    # this check, so a starter named in the model's own words was named from
+    # nowhere — and allowing them let "Ramy Rabia salva un punto" through as the
+    # title of an Egypt 1-1 Iran in which Ramy Rabia did nothing.
     parts += _named_players(match)
     for p in match.missed_pens:
         parts += [p.team, p.keeper, p.description]
-    for side in (match.home_lineup, match.away_lineup):
-        if side is not None:
-            parts += [p.name for p in [*side.players, *side.bench]]
     parts += list((match.stats or {}).keys())
     tokens = set()
     for part in parts:

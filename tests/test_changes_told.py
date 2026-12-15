@@ -128,3 +128,12 @@ def test_the_fact_check_accepts_them_being_told():
 def test_a_coach_is_still_an_invention():
     text = " ".join(TOLD) + " Gran noche del equipo dirigido por Carlo Ancelotti."
     assert not facts_check(_match(venue="Camp Nou"), text)["ok"]
+
+
+def test_a_starter_the_narrator_was_never_given_is_still_an_invention():
+    """The reel reads the elevens out itself, after the check: a starter named in
+    the model's own words came from nowhere ("Ramy Rabia salva un punto", for an
+    Egypt 1-1 Iran in which he did nothing)."""
+    xi = Lineup("Barcelona", [[Player("Ronald Araujo", number="4")]])
+    text = " ".join(TOLD) + " Partidazo también de Ronald Araujo atrás."
+    assert not facts_check(_match(venue="Camp Nou", home_lineup=xi), text)["ok"]
