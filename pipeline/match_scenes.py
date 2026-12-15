@@ -25,6 +25,7 @@ whose proportions were tuned for that frame.
 import io
 import math
 import random
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -36,7 +37,8 @@ from core import competitions
 
 from . import goal_play
 from .animated_graphics import _team_abbr
-from .lineups import Change, formation_label, keeper_of
+from .formations import shapes_of, spots
+from .lineups import Change, formation_label, keeper_of, sides_known
 from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
 from .scene_timeline import Scene, events_in_order, minute_num
 from .scoreline import credited_side, running_scores, side_of
@@ -437,6 +439,22 @@ def _fit(text: str, kind: str, size: int, max_w: float, floor: int = 22) -> int:
     while size > floor and _font(kind, size).getlength(text) > max_w:
         size -= 2
     return size
+
+
+def _fit_name(name: str, kind: str, size: int, max_w: float, floor: int = 20) -> tuple[str, int]:
+    """A player's name and the size it fits at. One too long for its place even
+    at the smallest size goes by its last part ("Alexander-Arnold" -> "Arnold"),
+    and a single long word is cut: in a line of five or six there is no room."""
+    parts = re.split(r"(?<=[\s-])", name)
+    for i in range(len(parts)):
+        text = "".join(parts[i:])
+        size_at = _fit(text, kind, size, max_w, floor)
+        if (i == 0 or len(text) > 3) and _font(kind, size_at).getlength(text) <= max_w:
+            return text, size_at
+    text = max(parts, key=len).strip(" -")
+    while len(text) > 4 and _font(kind, floor).getlength(text + ".") > max_w:
+        text = text[:-1]
+    return text + ".", floor
 
 
 def _short_name(name: str, limit: int = 16) -> str:
@@ -1558,12 +1576,11 @@ class ReelRenderer:
             kit = KEEPER if p is keeper else color
             _blit(img, _shirt_sprite(p.number, kit, shirt), px, py,
                   alpha=min(1.0, q * 1.5) * alpha, scale=grow)
-            label = p.label or p.name
-            plate = _pill_sprite(label, "cond", _fit(label, "cond", size, room, floor=20), WHITE,
-                                 (8, 12, 24, 178), pad_x=11, pad_y=2)
+            label, fits = _fit_name(p.label or p.name, "cond", size, room)
+            plate = _pill_sprite(label, "cond", fits, WHITE, (8, 12, 24, 178), pad_x=11, pad_y=2)
             _blit(img, plate, px, py + shirt * 0.5 + plate.height * 0.5 + 2,
                   alpha=min(1.0, q) * alpha)
-        if not xi.formation:
+        if not sides_known(xi):
             _blit(img, _text_sprite("Posiciones orientativas", "cond", 28, (214, 226, 220)),
                   x0 + 32, y0 + 36, alpha=0.9 * _out(_p(lt, 0.6, 0.4)), anchor="l")
 
@@ -1580,27 +1597,28 @@ class ReelRenderer:
         gap = (bottom - top) / len(xi.rows)
         shirt = int(min(104, gap * 0.56))
         text = int(min(36, gap * 0.22))
+        # formations.py knows how each line is spread. An approximate layout
+        # claims nothing of the sort: its rows are straight and evenly filled.
+        if xi.formation:
+            sizes = [len(row) for row in xi.rows[1:]]
+            lines = [[(0.0, 0.0)]] + [spots(shape, n) for shape, n in
+                                      zip(shapes_of(xi.formation, sizes), sizes, strict=True)]
+        else:
+            halves = [{1: 0.0, 2: 11.0, 3: 20.0, 4: 26.5}.get(len(row), 28.0) for row in xi.rows]
+            lines = [[(half * (2 * i / (len(row) - 1) - 1) if half else 0.0, 0.0)
+                      for i in range(len(row))]
+                     for row, half in zip(xi.rows, halves, strict=True)]
         slots = []
-        for r, row in enumerate(xi.rows):
+        for r, (row, line) in enumerate(zip(xi.rows, lines, strict=True)):
             base = bottom - gap * (r + 1) + shirt / 2
-            n = len(row)
-            half = {1: 0.0, 2: 11.0, 3: 20.0, 4: 26.5}.get(n, 28.0)
-            for i, p in enumerate(row):
-                # A line is not a ruler: full backs stand ahead of their centre
-                # backs, wide midfielders ahead of the middle, wingers a step
-                # behind their striker. Only with a formation to draw; an
-                # approximate layout claims nothing of the sort.
-                ahead = 0.0
-                if xi.formation and n >= 3 and i in (0, n - 1):
-                    front = r == len(xi.rows) - 1
-                    ahead = -0.12 if front else {1: {3: 0.05, 4: 0.14, 5: 0.24}}.get(
-                        r, {4: 0.12, 5: 0.12}).get(n, 0.0)
+            for i, (p, (across, ahead)) in enumerate(zip(row, line, strict=True)):
                 sy = base - ahead * gap
                 # How wide the pitch is at that height on the screen.
                 depth = next(d for d in range(105, -1, -1) if pitch(0, d)[1] <= sy or d == 0)
-                step = 2 * half / (n - 1) if n > 1 else 0.0
-                room = min(pitch.scale(depth) * (step or 30.0) - 26, w * 0.42)
-                slots.append((p, pitch(-half + step * i, depth)[0], sy, room))
+                step = min((abs(across - x) for k, (x, _) in enumerate(line) if k != i),
+                           default=30.0)
+                room = min(pitch.scale(depth) * step - 26, w * 0.42)
+                slots.append((p, pitch(across, depth)[0], sy, room))
         # One size for the whole eleven; only a name too long for it goes below.
         size = max(26, min(_fit(p.label or p.name, "cond", text, room) for p, _, _, room in slots))
         self._pitch_cache[key] = (slots, shirt, size)

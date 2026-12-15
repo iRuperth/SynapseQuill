@@ -20,7 +20,8 @@ and lights each shirt as its player is named.
 import re
 import unicodedata
 
-from .lineups import _depth, formation_digits
+from .formations import shapes_of
+from .lineups import _depth
 from .match_monitor import Lineup, Match, Player
 from .narrator import _TEAMS_ES, _team_es
 
@@ -77,18 +78,27 @@ def _listed(players: list[Player], eleven: list[Player], stop: str) -> list[Piec
     return out
 
 
+_WHERE = {"G": "en la portería,", "D": "en defensa,", "M": "en el centro del campo,",
+          "A": "en la mediapunta,", "F": "arriba,"}
+
+
 def _lines(xi: Lineup) -> list[tuple[str, list[Player]]]:
-    """The eleven by lines, as they are told. The row behind the striker is a
-    line of its own ("en la mediapunta") only when everyone in it plays there;
-    any other row between defence and attack is midfield."""
-    back, *middle, front = xi.rows[1:]
-    behind: list[Player] = []
-    if len(middle) > 1 and all(_depth(p.position) >= 4.0 for p in middle[-1]):
-        behind = middle.pop()
-    lines = [("en la portería,", xi.rows[0]), ("en defensa,", back),
-             ("en el centro del campo,", [p for row in middle for p in row]),
-             ("en la mediapunta,", behind), ("y arriba,", front)]
-    return [(where, who) for where, who in lines if who]
+    """The eleven by lines, as they are told: the rows of a formation belong to
+    the defence, the midfield, the line behind the striker ("en la mediapunta")
+    or the attack, and two rows of the same line are said together."""
+    rows = xi.rows[1:]
+    said: dict[str, list[Player]] = {"G": list(xi.rows[0]), "D": [], "M": [], "A": [], "F": []}
+    for i, (row, shape) in enumerate(zip(rows, shapes_of(xi.formation, [len(r) for r in rows]),
+                                         strict=True)):
+        line = shape[0]
+        # A formation that is not on record: its last midfield row plays behind
+        # the striker when everyone in it is filed there.
+        if line == "M" and 1 < i == len(rows) - 2 and all(_depth(p.position) >= 4 for p in row):
+            line = "A"
+        said[line] += row
+    lines = [(where, said[line]) for line, where in _WHERE.items() if said[line]]
+    where, who = lines[-1]
+    return [*lines[:-1], (f"y {where}", who)]
 
 
 def spoken_elevens(match: Match) -> list[tuple[Lineup, list[Piece]]]:
@@ -99,7 +109,7 @@ def spoken_elevens(match: Match) -> list[tuple[Lineup, list[Piece]]]:
             continue
         opening = "Y este, el" if out else "Este es el once"
         pieces: list[Piece] = [(f"{opening} {_of_team(xi.team)}:", None)]
-        if formation_digits(xi.formation) and len(xi.rows) >= 4:
+        if xi.formation:
             lines = _lines(xi)
             for i, (where, who) in enumerate(lines):
                 pieces.append((where, None))

@@ -21,7 +21,7 @@ from datetime import date, timedelta
 
 import requests
 
-from pipeline.lineups import rows_by_formation, rows_by_number
+from pipeline.lineups import formation_from, rows_by_formation, rows_by_number
 from pipeline.match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Player, Sub
 
 from .base import FootballDataSource
@@ -530,6 +530,11 @@ def _shirt_name(athlete: dict) -> str:
     return last if last and last in full and folded.strip(".") not in _NOT_A_SURNAME else full
 
 
+def _place(entry: dict) -> int:
+    place = str(entry.get("formationPlace") or "")
+    return int(place) if place.isdigit() else 0
+
+
 def _lineups(summary: dict) -> tuple[Lineup | None, Lineup | None]:
     """(home, away) starting elevens, each None unless all eleven are known."""
     found: dict[str, Lineup] = {}
@@ -541,7 +546,8 @@ def _lineups(summary: dict) -> tuple[Lineup | None, Lineup | None]:
                             label=_shirt_name(who),
                             number=str(entry.get("jersey") or ""),
                             position=((entry.get("position") or {}).get("abbreviation") or "")
-                            if entry.get("starter") else "")
+                            if entry.get("starter") else "",
+                            place=_place(entry) if entry.get("starter") else 0)
             (starters if entry.get("starter") else bench).append((player, who))
         if len(starters) != 11:
             continue
@@ -553,6 +559,9 @@ def _lineups(summary: dict) -> tuple[Lineup | None, Lineup | None]:
         eleven = [p for p, _ in starters]
         formation = side.get("formation") or ""
         rows = rows_by_formation(eleven, formation)
+        if rows is None:
+            formation = formation_from(eleven)
+            rows = rows_by_formation(eleven, formation)
         if rows is None:
             formation = ""
             for p in eleven:

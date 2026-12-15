@@ -9,7 +9,7 @@ import pytest
 from pipeline import match_scenes as ms
 from pipeline.lineups import rows_by_formation, rows_by_number
 from pipeline.match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Player, Sub
-from pipeline.scene_timeline import build
+from pipeline.scene_timeline import Scene, build
 
 SCORERS = [("G. Nolla", "12"), ("G. Nolla", "24"), ("M. Pelaz", "27"), ("Josimar Quintero", "30"),
            ("R. Carbó", "36"), ("G. Nolla", "39"), ("S. Louah", "52"), ("S. Louah", "68"),
@@ -61,19 +61,21 @@ def test_penalties_and_own_goals_keep_their_mark():
 
 
 def test_no_formation_is_printed_for_a_side_nobody_reported_one_for(monkeypatch):
-    r = _renderer(_match())
+    r = ms.ReelRenderer(_match(), [Scene("hook", 0.0, 5.0)], 1080, 1920, 5.0)
     texts = []
     for name in ("_pill_sprite", "_text_sprite"):
         real = getattr(ms, name)
         monkeypatch.setattr(ms, name, lambda text, *a, _real=real, **k:
                             texts.append(text) or _real(text, *a, **k))
-    r._lineup(ms.Image.new("RGBA", (540, 960)), _xi("Rōnin FC"), 3.0)
+    r._lineup(ms.Image.new("RGBA", (1080, 1920)), _xi("Rōnin FC"), 3.0)
     assert "ONCE INICIAL" in texts and "Posiciones orientativas" in texts
     assert sum(t.startswith("Player") for t in set(texts)) == 11
     texts.clear()
     known = _xi("Rōnin FC")
     known.formation = "4-3-3"
-    r._lineup(ms.Image.new("RGBA", (540, 960)), known, 3.0)
+    for i, p in enumerate(known.players, 1):
+        p.place = i
+    r._lineup(ms.Image.new("RGBA", (1080, 1920)), known, 3.0)
     assert "ONCE INICIAL  ·  1-4-3-3" in texts and "Posiciones orientativas" not in texts
 
 

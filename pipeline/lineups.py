@@ -4,10 +4,11 @@ substitutions into the changes the narrator tells one by one.
 
 Two kinds of source, and they must not be drawn as if they were the same:
 
-    ESPN            the formation ("4-2-3-1") and every starter's position in it
-                    ("CD-L", "AM-R"). The rows are the real ones: checked on the
-                    1330 elevens in the match cache, all with eleven starters, a
-                    shirt number and a place in the formation.
+    ESPN            the formation ("4-2-3-1") and every starter's numbered place
+                    in it, which formations.py turns into a spot on the pitch. The
+                    rows are the real ones: checked on the 1330 elevens in the
+                    match cache, all with eleven starters, a shirt number and a
+                    place in the formation.
     the Catalan     eleven names and shirt numbers. roninfc.digital also files
     tiers           Rōnin's own players under their squad position (Portería,
                     Defensa, ...), the rivals' under nothing at all. There is no
@@ -17,15 +18,15 @@ Two kinds of source, and they must not be drawn as if they were the same:
 Pure functions over the dataclasses; nothing here fetches anything.
 """
 
-import re
 from dataclasses import dataclass, field
 
+from .formations import digits_of, places_of
 from .match_monitor import Lineup, Match, Player, Sub
 
 # ESPN position -> how far up the pitch it plays. Only the ORDER matters: the
 # formation's own digits decide where one row ends and the next begins, which is
 # why "LM" can be half of a double pivot in a 4-2-3-1 and a winger in a 4-4-2.
-_DEPTH = {"G": 0.0, "CD": 1.0, "LB": 1.0, "RB": 1.0, "LWB": 1.2, "RWB": 1.2,
+_DEPTH = {"G": 0.0, "D": 1.0, "CD": 1.0, "LB": 1.0, "RB": 1.0, "LWB": 1.2, "RWB": 1.2,
           "SW": 2.0, "DM": 2.2, "CM": 3.0, "LM": 3.1, "RM": 3.1, "M": 3.1,
           "AM": 4.0, "LF": 5.0, "RF": 5.0, "CF": 5.0, "LCF": 5.0, "RCF": 5.0,
           "F": 5.3}
@@ -43,24 +44,31 @@ def _across(position: str) -> int:
     return _WIDE.get(base, 0) + {"L": -1, "R": 1}.get(half, 0)
 
 
-def formation_digits(formation: str) -> list[int]:
-    """'4-2-3-1' -> [4, 2, 3, 1]; [] unless it adds up to ten outfield players."""
-    digits = [int(d) for d in re.findall(r"\d+", formation or "")]
-    return digits if sum(digits) == 10 else []
-
-
 def formation_label(formation: str) -> str:
-    """'4-4-2' -> '1-4-4-2': written with the goalkeeper, as the channel does."""
-    digits = formation_digits(formation)
+    """'4-4-2' -> '1-4-4-2': written with the goalkeeper, as the channel does. An
+    empty last line is dropped ("4-2-4-0") unless it is the point of the name
+    ("4-6-0", a side with no striker)."""
+    digits = digits_of(formation)
+    if len(digits) == 2:
+        digits = [*digits, 0]
     return "-".join(str(d) for d in (1, *digits)) if digits else ""
 
 
 def rows_by_formation(players: list[Player], formation: str) -> list[list[Player]] | None:
     """The eleven in the rows of their formation, or None when the data does not
-    add up to one (not eleven players, no goalkeeper, digits that are not ten)."""
-    digits = formation_digits(formation)
+    add up to one (not eleven players, no goalkeeper, digits that are not ten).
+
+    By the numbered place of each player when the formation has them on record:
+    it is right where the printed position is not. By position otherwise."""
+    digits = digits_of(formation)
+    if not digits or len(players) != 11:
+        return None
+    by_place = {p.place: p for p in players}
+    places = places_of(formation)
+    if places and set(by_place) == set(range(1, 12)):
+        return [[by_place[1]], *([by_place[n] for n in line] for line in places)]
     keepers = [p for p in players if p.position == "G"]
-    if not digits or len(players) != 11 or len(keepers) != 1:
+    if len(keepers) != 1:
         return None
     outfield = sorted((p for p in players if p.position != "G"),
                       key=lambda p: _depth(p.position))
@@ -69,6 +77,25 @@ def rows_by_formation(players: list[Player], formation: str) -> list[list[Player
         rows.append(sorted(outfield[at:at + n], key=lambda p: _across(p.position)))
         at += n
     return rows
+
+
+def formation_from(players: list[Player]) -> str:
+    """The formation that the positions themselves add up to ("4-4-2"), for an
+    eleven that came without one; "" when they do not make a believable side."""
+    line = [1 if 1 <= d < 2 else 2 if d < 5 else 3
+            for d in (_DEPTH.get(p.position.split("-")[0], 0.0) for p in players) if d]
+    back, middle, front = (line.count(n) for n in (1, 2, 3))
+    if back + middle + front != 10 or not (3 <= back <= 5 and 2 <= middle <= 6 and front <= 4):
+        return ""
+    return f"{back}-{middle}-{front}"
+
+
+def sides_known(lineup: Lineup) -> bool:
+    """Whether left and right are the source's and not just the order it listed
+    them in: a league covered from afar files four defenders as plain "D"."""
+    return bool(lineup.formation) and (
+        all(p.place for p in lineup.players)
+        or all(len({p.position for p in row}) == len(row) for row in lineup.rows))
 
 
 # Squad positions as roninfc.digital heads them, from the back.

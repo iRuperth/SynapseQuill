@@ -76,6 +76,7 @@ class Player:
     label: str = ""      # the short form drawn under the shirt
     number: str = ""
     position: str = ""   # as the provider writes it ("CD-L", "Defensa"); "" unknown
+    place: int = 0       # his numbered place in the formation, 1 to 11; 0 unknown
 
 
 @dataclass
