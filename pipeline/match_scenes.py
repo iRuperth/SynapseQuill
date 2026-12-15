@@ -1145,18 +1145,19 @@ class ReelRenderer:
                else self._crowd_frame(0.0, 0.0, 0.0)).convert("RGBA")
         if self._logos:
             logo = self._logos[0]
-            big = logo.resize((int(W * 0.5), int(logo.height * W * 0.5 / logo.width)),
+            big = logo.resize((int(W * 0.42), int(logo.height * W * 0.42 / logo.width)),
                               Image.LANCZOS)
-            _blit(img, big, W / 2, self.Y(0.075))
+            _blit(img, big, W / 2, self.Y(0.128))
         tag, tag_col = self._hook_tag()
-        _blit(img, _pill_sprite(tag, "head", 86, INK, (*tag_col, 255), pad_x=44, pad_y=14),
-              W / 2, self.Y(0.185))
-        cy, size = self.Y(0.35), int(W * 0.3)
-        for team, url, accent, fx in ((m.home, m.home_logo, self.home_acc, 0.19),
-                                      (m.away, m.away_logo, self.away_acc, 0.81)):
+        _blit(img, _pill_sprite(tag, "head", _fit(tag, "head", 86, W * 0.84 - 88), INK,
+                                (*tag_col, 255), pad_x=44, pad_y=14),
+              W / 2, self.Y(0.215))
+        cy, size = self.Y(0.37), int(W * 0.27)
+        for team, url, accent, fx in ((m.home, m.home_logo, self.home_acc, 0.21),
+                                      (m.away, m.away_logo, self.away_acc, 0.79)):
             _blit(img, _crest_sprite(url, size, team, accent), self.X(fx), cy)
             f = _font("cond", 54)
-            for k, line in enumerate(_wrap(team.upper(), f, W * 0.36)):
+            for k, line in enumerate(_wrap(team.upper(), f, W * 0.34)):
                 _blit(img, _text_sprite(line, "cond", 54, WHITE, shadow=True),
                       self.X(fx), cy + size / 2 + 48 + k * 56)
         dash = Image.new("RGBA", (54, 18), (0, 0, 0, 0))
@@ -1164,8 +1165,10 @@ class ReelRenderer:
         # room, here and in every scene: the gap between the two crests' boxes
         # less 0.035 W of air on each side, so a long score never touches one.
         _scoreline(img, m.home_goals or 0, m.away_goals or 0, W / 2, cy, size=230,
-                   offset=W * 0.09, room=W * 0.55 - size, dash=dash,
+                   offset=W * 0.09, room=W * 0.51 - size, dash=dash,
                    stroke=8, stroke_fill=INK, shadow=True)
+        if after := self._after_score():
+            _blit(img, _text_sprite(after, "cond", 54, GOLD, shadow=True), W / 2, cy + 152)
         info = [competitions.name_es(m.competition).upper()]
         stage = _STAGE_ES.get(m.round or "")
         if stage:
@@ -1175,16 +1178,16 @@ class ReelRenderer:
             info.append(f"{d_}/{mo}/{y_}")
         line = "  ·  ".join(x for x in info if x)
         if line:
-            _blit(img, _text_sprite(line, "cond", 50, MUTED), W / 2, self.Y(0.53))
+            _blit(img, _text_sprite(line, "cond", 50, MUTED), W / 2, self.Y(0.548))
         ball = _emblem()
         if ball is not None:
-            w = int(W * 0.46)
+            w = int(W * 0.40)
             ball = ball.resize((w, int(ball.height * w / ball.width)), Image.LANCZOS)
             glow = Image.new("RGBA", (w + 240, w + 240), (0, 0, 0, 0))
             ImageDraw.Draw(glow).ellipse([60, 60, w + 180, w + 180], fill=(*GOLD, 95))
             glow = glow.filter(ImageFilter.GaussianBlur(46))
-            _blit(img, glow, W / 2, self.Y(0.755))
-            _blit(img, ball, W / 2, self.Y(0.755))
+            _blit(img, glow, W / 2, self.Y(0.765))
+            _blit(img, ball, W / 2, self.Y(0.765))
         return img.convert("RGB")
 
     # -- per frame --
@@ -1434,6 +1437,16 @@ class ReelRenderer:
         m = self.m
         h, a = m.home_goals or 0, m.away_goals or 0
         winner_acc = self.home_acc if h > a else self.away_acc
+        if m.went_to_penalties and m.home_pens != m.away_pens:
+            # Who went through, from the first frame: "¡A PENALTIS!" over a 1-1
+            # read as a draw (Antequera CF 1-1 Villarreal, won 4-2 on penalties).
+            from .lineup_speech import _of_team
+            winner = m.home if m.home_pens > m.away_pens else m.away
+            of = _of_team(winner)
+            who = ("el " + of[4:] if of.startswith("del ") else of[3:]).upper()
+            acc = self.home_acc if winner == m.home else self.away_acc
+            return (f"¡{who}, CAMPEÓN!" if (m.round or "") == "final"
+                    else f"¡PASA {who}!"), acc
         if m.home_pens is not None or m.status == "PEN":
             return "¡A PENALTIS!", GOLD
         if h == a:
@@ -1447,6 +1460,13 @@ class ReelRenderer:
         if abs(h - a) >= 3:
             return "¡GOLEADA!", winner_acc
         return "¡VICTORIA!", winner_acc
+
+    def _after_score(self) -> str:
+        """What the score alone does not say: the shoot-out, or extra time."""
+        m = self.m
+        if m.went_to_penalties:
+            return f"PENALTIS  {m.home_pens}-{m.away_pens}"
+        return "TRAS LA PRÓRROGA" if m.status == "AET" else ""
 
     def _late_winner(self) -> bool:
         """True when the winner took the lead for good at 85' or later."""
@@ -1468,7 +1488,7 @@ class ReelRenderer:
         m, W = self.m, self.W
         tag, tag_col = self._hook_tag()
         q = _back(_p(lt, 0.35, 0.35))
-        pill = _pill_sprite(tag, "head", 66, INK if tag_col != WHITE else INK,
+        pill = _pill_sprite(tag, "head", _fit(tag, "head", 66, W * 0.86 - 68), INK,
                             (*tag_col, 255), pad_x=34, pad_y=12)
         _blit(img, pill, W / 2, self.Y(0.145), alpha=min(1.0, q * 1.5), scale=q)
 
@@ -1493,6 +1513,9 @@ class ReelRenderer:
                        offset=W * 0.085, room=W * 0.53 - size, dash=dash,
                        alpha=min(1.0, s * 2), scale=1.0 + 0.7 * (1 - _out(s)),
                        stroke=6, stroke_fill=INK, shadow=True)
+            if after := self._after_score():
+                _blit(img, _text_sprite(after, "cond", 46, GOLD, shadow=True), W / 2,
+                      cy + 128, alpha=min(1.0, s * 2))
 
         info = [competitions.name_es(m.competition).upper()]
         stage = _STAGE_ES.get(m.round or "")

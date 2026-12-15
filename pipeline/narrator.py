@@ -602,6 +602,13 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
     # not happen.
     comment_q = _comment_question(match)
     extra_rules = _extra_rules(match, style)
+    # A level score with no word of the shoot-out reads as a draw for the whole
+    # reel: Antequera CF 1-1 Villarreal, won 4-2 on penalties, opened on the 1-1.
+    shootout = ("- PENALTIES: the match was settled on a penalty shoot-out. Your FIRST "
+                "sentence already says so and who went through (e.g. '¡El Antequera "
+                "elimina al Villarreal en los penaltis!').\n"
+                if style == "full" and (match.went_to_penalties or match.status == "PEN")
+                else "")
     if style == "full":
         intro_outro = (
             "Structure the narration in THREE flowing parts (continuous spoken "
@@ -616,6 +623,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             "first event — every minute is said once, at its event ('desde el "
             "minuto 33 el Betis tomó las riendas' and then 'al minuto 33, tras un "
             "córner...' says the same minute twice).\n"
+            f"{shootout}"
             "- BODY: then go through the match minute by minute (see the event "
             "rules below).\n"
             "- CLOSING: after narrating the last event, crown the match by STATING "
@@ -1125,7 +1133,22 @@ def _finalise_title(raw_title: str, match: Match) -> str:
     body = _title_es((raw_title or "").strip()) or _scoreline_es(match.scoreline)
     # Strip any trailing hashtag the model may have added — the title carries none.
     body = _TRAILING_TAG_RE.sub("", body).rstrip(" |")
-    return body[:_TITLE_MAX].rstrip(" ,–-|")
+    suffix = _shootout_suffix(body, match) if match.went_to_penalties else ""
+    return body[:_TITLE_MAX - len(suffix)].rstrip(" ,–-|") + suffix
+
+
+def _shootout_suffix(title: str, match: Match) -> str:
+    """' (4-2 pen.)', in the order the title names the two sides, unless the
+    title already speaks of penalties: "Antequera CF 1-1 Villarreal" alone was
+    read as a draw, though the Antequera went through 4-2 on penalties."""
+    if re.search(r"penal", title, re.IGNORECASE):
+        return ""
+    home, away = (_team_es(t).lower() for t in (match.home, match.away))
+    low = title.lower()
+    pens = (match.home_pens, match.away_pens)
+    if away in low and (home not in low or low.index(away) < low.index(home)):
+        pens = pens[::-1]
+    return f" ({pens[0]}-{pens[1]} pen.)"
 
 
 def youtube_metadata(match: Match, *, language: str = "es", provider: str | None = None,
