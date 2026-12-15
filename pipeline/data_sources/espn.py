@@ -16,6 +16,7 @@ provider-agnostic. Undocumented API: cache responses and keep it best-effort.
 import math
 import os
 import re
+import unicodedata
 from datetime import date, timedelta
 
 import requests
@@ -513,6 +514,21 @@ def _substitutions(summary: dict) -> list[Sub]:
     return out
 
 
+# A last name that says nothing on its own: "Júnior" under the shirt of Luiz
+# Júnior, or "Carlos" for Juan Carlos.
+_NOT_A_SURNAME = {"junior", "jr", "neto", "filho", "jesus", "carlos", "paulo", "pedro",
+                  "luis", "jose", "juan", "joao"}
+
+
+def _shirt_name(athlete: dict) -> str:
+    """The surname, or the whole name when the surname alone would not be him:
+    a "Júnior", or somebody known by another name altogether (ESPN files Peque,
+    of Sevilla, under "Fernández")."""
+    full, last = athlete.get("displayName", ""), athlete.get("lastName") or ""
+    folded = unicodedata.normalize("NFKD", last).encode("ascii", "ignore").decode().lower()
+    return last if last and last in full and folded.strip(".") not in _NOT_A_SURNAME else full
+
+
 def _lineups(summary: dict) -> tuple[Lineup | None, Lineup | None]:
     """(home, away) starting elevens, each None unless all eleven are known."""
     found: dict[str, Lineup] = {}
@@ -521,7 +537,7 @@ def _lineups(summary: dict) -> tuple[Lineup | None, Lineup | None]:
         for entry in side.get("roster") or []:
             who = entry.get("athlete") or {}
             player = Player(name=who.get("displayName", ""),
-                            label=who.get("lastName") or who.get("displayName", ""),
+                            label=_shirt_name(who),
                             number=str(entry.get("jersey") or ""),
                             position=((entry.get("position") or {}).get("abbreviation") or "")
                             if entry.get("starter") else "")

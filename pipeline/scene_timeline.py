@@ -24,7 +24,7 @@ evenly between their neighbours, so a missed match costs precision, never order.
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .lineups import Change, changes
 from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
@@ -43,6 +43,9 @@ class Scene:
     score_after: tuple[int, int] | None = None    # ... and from the impact on
     pass_at: float | None = None              # goal: when the voice names the assister
     lineup: Lineup | None = None              # lineup: whose eleven it shows
+    # lineup: when the voice names each of its players, in the order of
+    # Lineup.players; empty when the elevens are shown and not read out.
+    named: list[float | None] = field(default_factory=list)
 
 
 # Shortest time each kind of scene stays up: long enough to read, short enough
@@ -53,6 +56,9 @@ _MIN = {"hook": 2.2, "lineup": 1.5, "goal": 2.0, "card": 1.6, "miss": 2.0, "sub"
 # the voice skipped gets on screen, after the goal before it has had its own.
 _LINEUP_GOOD = 2.6
 _UNSAID_SUB, _AFTER_EVENT = 1.8, 4.5
+# The final card with the statistics on it. The voice no longer reads them out,
+# so nothing else holds the card while they are read.
+_FINAL_WITH_STATS = 5.0
 
 # The scene appears this long before the player's name is spoken, so the graphic
 # and the voice arrive together rather than the graphic trailing.
@@ -86,9 +92,6 @@ _MISS_WORDS = {"falla", "fallo", "fallado", "parada", "paradon", "detiene",
                "travesano", "madera", "fuera", "arriba", "alto", "alta", "nubes",
                "desvia", "desperdicia", "perdona", "erra", "yerra", "marra"}
 _PEN_WORDS = {"penal", "penalti", "penalty", "once", "lanzamiento"}
-# Where the narrator turns to the starting elevens.
-_LINEUP_WORDS = {"once", "onces", "alineacion", "alineaciones", "titulares", "titular",
-                 "formacion", "formaciones", "dibujo", "esquema", "sistema", "inicio"}
 _FINAL_WORDS = {"termina", "termino", "terminado", "finaliza", "finalizo",
                 "acaba", "acabo", "concluye", "concluyo", "pitido", "pitazo",
                 "silbatazo", "final"}
@@ -269,7 +272,8 @@ def _cta_start(words: list[dict], j: int) -> int:
     return i + 1
 
 
-def _settle(kinds: list[str], wanted: list[float], total: float) -> list[float]:
+def _settle(kinds: list[str], wanted: list[float], total: float,
+            final: float = _MIN["final"]) -> list[float]:
     """Turn wanted start times into real ones: the first scene starts at 0, each
     lasts at least its minimum, the last one still fits before `total`.
 
@@ -277,7 +281,7 @@ def _settle(kinds: list[str], wanted: list[float], total: float) -> list[float]:
     back to fit the end only guarantees 1.2 s each: when the close runs out of
     room it is the final card and the call to action that get shorter, never a
     goal that is moved to before the voice has reached it."""
-    mins = [_MIN[k] for k in kinds]
+    mins = [final if k == "final" else _MIN[k] for k in kinds]
     if sum(mins) > total:                       # a very short reel: shrink all
         mins = [m * total / sum(mins) for m in mins]
     floor = [min(m, 1.2) for m in mins]
@@ -291,7 +295,8 @@ def _settle(kinds: list[str], wanted: list[float], total: float) -> list[float]:
     return starts
 
 
-def _place_unsaid_changes(events, wanted: list[float | None], t_final: float) -> None:
+def _place_unsaid_changes(events, wanted: list[float | None], t_first: float,
+                          t_final: float) -> None:
     """Give a change the voice never mentions a short card right before whatever
     comes next, when the event before it has had its time; otherwise leave it
     out (its slot stays None). Spreading it evenly, as a goal is, would cut a
@@ -305,7 +310,7 @@ def _place_unsaid_changes(events, wanted: list[float | None], t_final: float) ->
         while j < len(events) and wanted[j] is None and events[j][0] == "sub":
             j += 1
         prev = next((wanted[k] for k in range(i - 1, -1, -1) if wanted[k] is not None),
-                    _MIN["hook"])
+                    t_first)
         nxt = next((wanted[k] for k in range(j, len(events)) if wanted[k] is not None), t_final)
         n = j - i
         if nxt - prev >= _AFTER_EVENT + n * _UNSAID_SUB:
@@ -314,16 +319,42 @@ def _place_unsaid_changes(events, wanted: list[float | None], t_final: float) ->
         i = j
 
 
-def _lineup_start(words: list[dict], toks: list[str], times: list[float],
-                  before: int, until: float) -> float | None:
-    """When the elevens come up: as the voice turns to them, or straight after
-    the hook when it does not, and early enough for both to be read before
-    `until`, where the match itself begins. None when there is no such room."""
+def _lineup_start(until: float) -> float | None:
+    """When elevens that are shown but not read out come up: straight after the
+    hook, and early enough for both to be read before `until`, where the match
+    itself begins. None when there is no such room."""
     if until - _MIN["hook"] < 2 * _MIN["lineup"]:
         return None
-    said = next((i for i in range(min(before, len(toks))) if toks[i] in _LINEUP_WORDS), None)
-    t = times[_sentence_start(words, said)] - _PRE_ROLL if said is not None else _MIN["hook"] + 0.4
-    return max(_MIN["hook"], min(t, until - 2 * _LINEUP_GOOD))
+    return max(_MIN["hook"], min(_MIN["hook"] + 0.4, until - 2 * _LINEUP_GOOD))
+
+
+def _follow(toks: list[str], pieces) -> list[tuple[int, object]] | None:
+    """Where a sentence of known pieces is spoken: (word index, player) for each
+    piece, or None when it is not in the narration. The voice engine may split
+    or join a word ("Alexander-Arnold"), so a word that does not match is
+    skipped as long as the sentence as a whole is there."""
+    want = [(tok, k) for k, (text, _) in enumerate(pieces) for w in text.split() if (tok := _tok(w))]
+    head = [tok for tok, _ in want[:4]]
+    start = next((i for i in range(len(toks)) if toks[i: i + len(head)] == head), None)
+    if start is None:
+        return None
+    at: dict[int, int] = {}
+    j = start
+    matched = 0
+    for tok, k in want:
+        found = next((i for i in range(j, min(j + 4, len(toks))) if _hit(toks[i], tok)), None)
+        if found is None:
+            continue
+        matched += 1
+        at.setdefault(k, found)
+        j = found + 1
+    if matched < 0.8 * len(want):
+        return None
+    out, last = [], start
+    for k, (_, player) in enumerate(pieces):
+        last = at.get(k, last)
+        out.append((last, player))
+    return [*out, (j, None)]                    # closed by the word after it
 
 
 def build(match: Match, subtitles: list[dict], total: float, *,
@@ -339,6 +370,20 @@ def build(match: Match, subtitles: list[dict], total: float, *,
     toks = [_tok(w["text"]) for w in words]
     times = [w["start"] + lead for w in words]
     events = events_in_order(match)
+
+    # The elevens, when they are read out: found first and then blanked, because
+    # they name every scorer and every man booked before anything has happened.
+    from .lineup_speech import spoken_elevens
+    elevens = spoken_elevens(match)
+    heard = [_follow(toks, pieces) for _, pieces in elevens]
+    read_out = bool(heard) and all(h is not None for h in heard)
+    t_first = _MIN["hook"]
+    if read_out:
+        for h in heard:
+            for i in range(h[0][0], h[-1][0]):
+                toks[i] = ""
+        end = heard[-1][-1][0]
+        t_first = times[end] - _PRE_ROLL if end < len(times) else times[-1]
     picks = _align(events, toks)
     scores = running_scores(match, events)
 
@@ -438,7 +483,7 @@ def build(match: Match, subtitles: list[dict], total: float, *,
 
     # Unnamed goals and cards are spread evenly between the neighbours that were
     # found; unnamed changes only go where they take nothing from them.
-    lo, hi = _MIN["hook"], t_final
+    lo, hi = t_first, t_final
     known = [(i, t) for i, t in enumerate(wanted) if t is not None]
     for i, t in enumerate(wanted):
         if t is not None or events[i][0] == "sub":
@@ -448,28 +493,38 @@ def build(match: Match, subtitles: list[dict], total: float, *,
         frac = (i - prev[0]) / (nxt[0] - prev[0])
         wanted[i] = prev[1] + (nxt[1] - prev[1]) * frac
 
-    _place_unsaid_changes(events, wanted, t_final)
+    _place_unsaid_changes(events, wanted, t_first, t_final)
     shown = [e for e in range(len(events)) if wanted[e] is not None]
 
     # The elevens go between the hook and the first thing that happens.
-    elevens = [x for x in (match.home_lineup, match.away_lineup) if x is not None]
     first = wanted[shown[0]] if shown else t_final
-    t_xi = _lineup_start(words, toks, times, anchored[0] if anchored else len(toks),
-                         first) if elevens else None
-    if t_xi is None:
-        elevens = []
-    xi_at = [t_xi + (first - t_xi) * k / len(elevens) for k in range(len(elevens))]
+    if read_out:
+        xi_at = [times[h[0][0]] - _PRE_ROLL for h in heard]
+    else:
+        t_xi = _lineup_start(first) if elevens else None
+        if t_xi is None:
+            elevens = []
+        xi_at = [t_xi + (first - t_xi) * k / len(elevens) for k in range(len(elevens))]
 
     kinds = (["hook"] + ["lineup"] * len(elevens) + [events[e][0] for e in shown]
              + ["final", "outro"])
-    starts = _settle(kinds, [0.0, *xi_at, *(wanted[e] for e in shown), t_final, t_cta], total)
+    # Time to read the statistics, out of what the closing has beyond its own.
+    hold = _MIN["final"]
+    stats = match.stats or {}
+    if stats.get(match.home) and stats.get(match.away):
+        hold = max(hold, min(_FINAL_WITH_STATS, total - _MIN["outro"] - t_final))
+    starts = _settle(kinds, [0.0, *xi_at, *(wanted[e] for e in shown), t_final, t_cta], total,
+                     hold)
     ends = starts[1:] + [total]
 
     scenes = []
     for i, kind in enumerate(kinds):
         scene = Scene(kind=kind, start=starts[i], end=ends[i])
         if kind == "lineup":
-            scene.lineup = elevens[i - 1]
+            scene.lineup = elevens[i - 1][0]
+            if read_out:
+                at = {id(p): times[w] for w, p in heard[i - 1] if p is not None}
+                scene.named = [at.get(id(p)) for p in scene.lineup.players]
         elif 0 < i <= len(elevens) + len(shown):
             e = shown[i - 1 - len(elevens)]
             scene.event = events[e][1]

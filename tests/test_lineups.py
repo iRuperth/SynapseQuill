@@ -8,7 +8,7 @@ formation claimed for a side nobody reported one for.
 
 from pipeline.lineups import (
     changes,
-    formation_in_words,
+    formation_label,
     keeper_of,
     rows_by_formation,
     rows_by_number,
@@ -88,7 +88,7 @@ def test_the_changes_of_one_minute_are_one_moment():
     assert got[0].names == ["S. Louah", "G. Nolla", "E. Alvarez", "J. Merino"]
 
 
-def test_a_formation_is_said_in_words():
-    """"4-3-3" is read aloud, and by the fact check, as a 4-3."""
-    assert formation_in_words("4-2-3-1") == "cuatro dos tres uno"
-    assert formation_in_words("") == ""
+def test_a_formation_is_written_with_the_goalkeeper():
+    assert formation_label("4-4-2") == "1-4-4-2"
+    assert formation_label("5-4-1") == "1-5-4-1"
+    assert formation_label("") == ""

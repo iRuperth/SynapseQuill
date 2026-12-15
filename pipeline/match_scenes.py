@@ -36,7 +36,7 @@ from core import competitions
 
 from . import goal_play
 from .animated_graphics import _team_abbr
-from .lineups import Change, keeper_of
+from .lineups import Change, formation_label, keeper_of
 from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
 from .scene_timeline import Scene, events_in_order, minute_num
 from .scoreline import credited_side, running_scores, side_of
@@ -71,6 +71,9 @@ _PANEL_TOP, _PANEL_BOTTOM = 0.318, 0.603
 _GOAL_PANEL_BOTTOM = 0.628
 # An eleven has no running score above it, so its pitch starts higher up.
 _XI_NAME_Y, _XI_TAG_Y, _XI_PANEL_TOP = 0.130, 0.170, 0.196
+# An eleven being read out: how faint a shirt is until its player is named, and
+# how long it takes to light up.
+_XI_WAITING, _XI_LIGHT = 0.36, 0.28
 
 _STAGE_ES = {
     "final": "FINAL", "semifinals": "SEMIFINALES",
@@ -1292,7 +1295,8 @@ class ReelRenderer:
         if sc.kind in ("goal", "card", "miss") and sc.impact is not None:
             return sc.impact - sc.start + 1.2
         if sc.kind == "lineup":
-            return 1.6
+            called = [t for t in sc.named if t is not None]
+            return max([1.6, *(t - sc.start + _XI_LIGHT + 0.1 for t in called)])
         if sc.kind == "sub":
             return 0.8 + 0.12 * len(sc.event.subs)
         return {"hook": 1.4, "card": 0.9, "final": 2.6, "outro": 1.6}.get(sc.kind, 1.0)
@@ -1306,7 +1310,7 @@ class ReelRenderer:
         elif sc.kind == "card":
             self._card(img, sc, lt)
         elif sc.kind == "lineup":
-            self._lineup(img, sc.lineup, lt)
+            self._lineup(img, sc.lineup, lt, [t and t - sc.start for t in sc.named])
         elif sc.kind == "sub":
             self._subs(img, sc, lt)
         elif sc.kind == "miss":
@@ -1506,11 +1510,14 @@ class ReelRenderer:
                 x += spr.width + gap
 
     # -- starting elevens --
-    def _lineup(self, img: Image.Image, xi: Lineup, lt: float) -> None:
+    def _lineup(self, img: Image.Image, xi: Lineup, lt: float,
+                named: list[float | None] = ()) -> None:
         """One side's eleven on a whole pitch, attacking up the screen: a shirt
-        per player with his number and his name, in the rows of the formation.
-        Without a reported formation the same pitch says the places are only
-        approximate, because they are."""
+        per player with his number and his name, where his position in the
+        formation puts him. Without a reported formation the same pitch says the
+        places are only approximate, because they are. `named` is when the voice
+        calls each player, in seconds of the scene: all eleven stand there from
+        the start, faint, and each lights up at his name."""
         color = self.acc(xi.team)
         url = self.m.away_logo if side_of(self.m, xi.team) == self.m.away else self.m.home_logo
         a = _out(_p(lt, 0.0, 0.35))
@@ -1523,7 +1530,8 @@ class ReelRenderer:
               alpha=a)
         _blit(img, name, x + crest + 18 + (1 - a) * 60, y + 4, alpha=a, anchor="l")
         q = _back(_p(lt, 0.15, 0.35))
-        tag = f"ONCE INICIAL  ·  {xi.formation}" if xi.formation else "ONCE INICIAL"
+        formation = formation_label(xi.formation)
+        tag = f"ONCE INICIAL  ·  {formation}" if formation else "ONCE INICIAL"
         _blit(img, _pill_sprite(tag, "cond", 42, INK, (*GOLD, 255), pad_x=26, pad_y=8),
               self.W / 2, self.Y(_XI_TAG_Y), alpha=min(1.0, q * 1.5), scale=q)
 
@@ -1536,39 +1544,67 @@ class ReelRenderer:
         _blit(img, view, (x0 + x1) / 2, (y0 + y1) / 2 + rise, alpha=_out(_p(lt, 0.05, 0.35)))
 
         keeper = keeper_of(xi)
-        # Rows evenly spaced from the goal they defend to the edge of the other
+        slots, shirt, size = self._xi_slots(xi, pitch, w, h)
+        for k, (p, px, py, room) in enumerate(slots):
+            q = _back(_p(lt, 0.30 + 0.04 * k, 0.32))
+            if q <= 0.02:
+                continue
+            at = named[k] if k < len(named) else None
+            lit = 1.0 if at is None else _p(lt, at, _XI_LIGHT)
+            alpha = _XI_WAITING + (1 - _XI_WAITING) * lit
+            # A nudge as he is called, gone by the time he is fully lit.
+            grow = q * (1 + 0.16 * math.sin(math.pi * lit)) if at is not None else q
+            px, py = x0 + 10 + px, y0 + 10 + py
+            kit = KEEPER if p is keeper else color
+            _blit(img, _shirt_sprite(p.number, kit, shirt), px, py,
+                  alpha=min(1.0, q * 1.5) * alpha, scale=grow)
+            label = p.label or p.name
+            plate = _pill_sprite(label, "cond", _fit(label, "cond", size, room, floor=20), WHITE,
+                                 (8, 12, 24, 178), pad_x=11, pad_y=2)
+            _blit(img, plate, px, py + shirt * 0.5 + plate.height * 0.5 + 2,
+                  alpha=min(1.0, q) * alpha)
+        if not xi.formation:
+            _blit(img, _text_sprite("Posiciones orientativas", "cond", 28, (214, 226, 220)),
+                  x0 + 32, y0 + 36, alpha=0.9 * _out(_p(lt, 0.6, 0.4)), anchor="l")
+
+    def _xi_slots(self, xi: Lineup, pitch, w: int, h: int):
+        """Where each player of an eleven stands on its pitch, worked out once:
+        ([(player, x, y, room for his name)], shirt width, name size)."""
+        key = f"xi-{id(xi)}"
+        if key in self._pitch_cache:
+            return self._pitch_cache[key]
+        # Lines evenly spaced from the goal they defend to the edge of the other
         # box: the shirt and, under it, the name on a dark plate, because the
         # lines of the pitch run straight through the text otherwise.
         top, bottom = pitch(0, 13.0)[1], h - 14
         gap = (bottom - top) / len(xi.rows)
-        shirt = int(min(104, gap * 0.58))
-        text = int(min(36, gap * 0.23))
+        shirt = int(min(104, gap * 0.56))
+        text = int(min(36, gap * 0.22))
         slots = []
         for r, row in enumerate(xi.rows):
-            sy = bottom - gap * (r + 1) + shirt / 2
-            # How wide the pitch is at that height on the screen.
-            depth = next(d for d in range(105, -1, -1) if pitch(0, d)[1] <= sy or d == 0)
-            half = {1: 0.0, 2: 12.5, 3: 21.0, 4: 27.5}.get(len(row), 29.0)
-            step = 2 * half / (len(row) - 1) if len(row) > 1 else 0.0
-            room = min(pitch.scale(depth) * (step or 30.0) - 26, w * 0.42)
-            slots += [(p, x0 + 10 + pitch(-half + step * i, depth)[0], y0 + 10 + sy, room)
-                      for i, p in enumerate(row)]
+            base = bottom - gap * (r + 1) + shirt / 2
+            n = len(row)
+            half = {1: 0.0, 2: 11.0, 3: 20.0, 4: 26.5}.get(n, 28.0)
+            for i, p in enumerate(row):
+                # A line is not a ruler: full backs stand ahead of their centre
+                # backs, wide midfielders ahead of the middle, wingers a step
+                # behind their striker. Only with a formation to draw; an
+                # approximate layout claims nothing of the sort.
+                ahead = 0.0
+                if xi.formation and n >= 3 and i in (0, n - 1):
+                    front = r == len(xi.rows) - 1
+                    ahead = -0.12 if front else {1: {3: 0.05, 4: 0.14, 5: 0.24}}.get(
+                        r, {4: 0.12, 5: 0.12}).get(n, 0.0)
+                sy = base - ahead * gap
+                # How wide the pitch is at that height on the screen.
+                depth = next(d for d in range(105, -1, -1) if pitch(0, d)[1] <= sy or d == 0)
+                step = 2 * half / (n - 1) if n > 1 else 0.0
+                room = min(pitch.scale(depth) * (step or 30.0) - 26, w * 0.42)
+                slots.append((p, pitch(-half + step * i, depth)[0], sy, room))
         # One size for the whole eleven; only a name too long for it goes below.
         size = max(26, min(_fit(p.label or p.name, "cond", text, room) for p, _, _, room in slots))
-        for k, (p, px, py, room) in enumerate(slots):
-            q = _back(_p(lt, 0.30 + 0.07 * k, 0.32))
-            if q <= 0.02:
-                continue
-            kit = KEEPER if p is keeper else color
-            _blit(img, _shirt_sprite(p.number, kit, shirt), px, py, alpha=min(1.0, q * 1.5),
-                  scale=q)
-            label = p.label or p.name
-            plate = _pill_sprite(label, "cond", _fit(label, "cond", size, room, floor=20), WHITE,
-                                 (8, 12, 24, 178), pad_x=11, pad_y=2)
-            _blit(img, plate, px, py + shirt * 0.5 + plate.height * 0.5 + 2, alpha=min(1.0, q))
-        if not xi.formation:
-            _blit(img, _text_sprite("Posiciones orientativas", "cond", 28, (214, 226, 220)),
-                  x0 + 32, y0 + 36, alpha=0.9 * _out(_p(lt, 0.6, 0.4)), anchor="l")
+        self._pitch_cache[key] = (slots, shirt, size)
+        return self._pitch_cache[key]
 
     def _xi_pitch(self, size):
         """The whole pitch the elevens stand on, built once for both sides."""

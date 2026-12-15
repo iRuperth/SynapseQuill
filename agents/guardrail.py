@@ -1014,11 +1014,6 @@ def _wrong_latin_language(text: str, language: str) -> str:
     return ""
 
 
-# A formation written in digits, "4-3-3" or "3-4-2-1". Read as scores it is a
-# 4-3 that never happened, so it is blanked before the scores are looked for.
-_FORMATION = re.compile(r"(?<![\d-])\d(?:\s?-\s?\d){2,4}(?![\d-])")
-
-
 def facts_check(match: Match, text: str, language: str = "es", *,
                 ordered_score: bool = True, summary: bool = False) -> dict:
     """Cheap, deterministic verification against the raw match data.
@@ -1055,7 +1050,7 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     # Normalise unicode dashes (‑ – —) to a plain hyphen first.
     norm = text.translate({0x2010: "-", 0x2011: "-", 0x2012: "-",
                            0x2013: "-", 0x2014: "-", 0x2212: "-"})
-    norm = _digitise_scores(_FORMATION.sub(" ", norm))
+    norm = _digitise_scores(norm)
     h, a = match.home_goals, match.away_goals
     # A goalless draw is narrated as "empate sin goles" far more often than as a
     # literal "0-0", so the score-token check would false-fail almost every real
@@ -1142,8 +1137,7 @@ _JUDGE_SYS = (
     "scores, scorers, minutes; every card keeps its EXACT colour from the facts — "
     "a red card narrated as yellow, or yellow as red, is NOT grounded; a penalty "
     "the facts say was NOT SCORED is never told as a goal; in a substitution who "
-    "comes on and who goes off are never swapped; no formation is stated unless "
-    "the facts give it; every goal "
+    "comes on and who goes off are never swapped; every goal "
     "keeps its exact type — penalty and own goal must be narrated as such — and "
     "its body part: a header never becomes a shot, a right foot never becomes a "
     "left foot, and no body part may be invented), is written "

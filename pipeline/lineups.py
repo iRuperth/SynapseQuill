@@ -49,6 +49,12 @@ def formation_digits(formation: str) -> list[int]:
     return digits if sum(digits) == 10 else []
 
 
+def formation_label(formation: str) -> str:
+    """'4-4-2' -> '1-4-4-2': written with the goalkeeper, as the channel does."""
+    digits = formation_digits(formation)
+    return "-".join(str(d) for d in (1, *digits)) if digits else ""
+
+
 def rows_by_formation(players: list[Player], formation: str) -> list[list[Player]] | None:
     """The eleven in the rows of their formation, or None when the data does not
     add up to one (not eleven players, no goalkeeper, digits that are not ten)."""
@@ -159,12 +165,3 @@ def changes(match: Match) -> list[Change]:
     for c in out:                     # each side's changes together, home first
         c.subs.sort(key=lambda s: s.team != match.home)
     return out
-
-
-_DIGIT_ES = {1: "uno", 2: "dos", 3: "tres", 4: "cuatro", 5: "cinco", 6: "seis"}
-
-
-def formation_in_words(formation: str) -> str:
-    """'4-2-3-1' -> 'cuatro dos tres uno', the way a commentator says it. In
-    digits the voice reads '4-3' as a score, and so does the fact check."""
-    return " ".join(_DIGIT_ES.get(d, str(d)) for d in formation_digits(formation))

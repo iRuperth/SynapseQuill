@@ -7,7 +7,7 @@ the match up left out half of it.
 import pytest
 
 from pipeline import match_scenes as ms
-from pipeline.lineups import rows_by_number
+from pipeline.lineups import rows_by_formation, rows_by_number
 from pipeline.match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Player, Sub
 from pipeline.scene_timeline import build
 
@@ -74,7 +74,7 @@ def test_no_formation_is_printed_for_a_side_nobody_reported_one_for(monkeypatch)
     known = _xi("Rōnin FC")
     known.formation = "4-3-3"
     r._lineup(ms.Image.new("RGBA", (540, 960)), known, 3.0)
-    assert "ONCE INICIAL  ·  4-3-3" in texts and "Posiciones orientativas" not in texts
+    assert "ONCE INICIAL  ·  1-4-3-3" in texts and "Posiciones orientativas" not in texts
 
 
 @pytest.mark.parametrize("miss", [
@@ -99,3 +99,49 @@ def test_a_whole_reel_renders_with_every_kind_of_scene(miss):
         for t in (s.start, s.start + 0.2, (s.start + s.end) / 2, s.impact or s.start,
                   s.end - 0.01):
             assert r.make_frame(t).shape == (960, 540, 3)
+
+
+def _placed(formation, *positions):
+    """Where each position of a formation is drawn, as {position: (x, y)}."""
+    players = [Player(p, p, str(i), p) for i, p in enumerate(positions)]
+    xi = Lineup("Rōnin FC", rows_by_formation(players, formation), formation)
+    r = _renderer(_match())
+    _, pitch, _ = r._xi_pitch((500, 420))
+    slots, _, _ = r._xi_slots(xi, pitch, 500, 420)
+    return {p.position: (x, y) for p, x, y, _ in slots}
+
+
+def test_each_position_is_drawn_where_it_plays():
+    """Up the screen is forward. Left is left, full backs stand ahead of their
+    centre backs and the strikers ahead of everybody."""
+    at = _placed("4-4-2", "G", "RB", "LB", "CM-R", "CD-R", "CD-L", "RM", "CM-L", "CF-L", "CF-R",
+                 "LM")
+    x = {k: v[0] for k, v in at.items()}
+    y = {k: v[1] for k, v in at.items()}
+    assert x["LB"] < x["CD-L"] < x["CD-R"] < x["RB"]
+    assert x["LM"] < x["CM-L"] < x["CM-R"] < x["RM"] and x["CF-L"] < x["CF-R"]
+    assert y["G"] > y["CD-L"] > y["LB"] > y["CM-L"] > y["LM"] > y["CF-L"]
+
+
+def test_wing_backs_step_out_of_a_line_of_five():
+    at = _placed("5-4-1", "G", "RB", "LB", "CD-L", "CD", "CD-R", "RM", "CM-R", "F", "CM-L", "LM")
+    assert at["LB"][1] == at["RB"][1] < at["CD-L"][1] == at["CD"][1]
+    assert at["CM-L"][1] < at["LB"][1]                  # and stay behind the midfield
+
+
+def test_a_shirt_waits_faint_until_its_player_is_named(monkeypatch):
+    r = _renderer(_match())
+    drawn = {}
+    real = ms._blit
+    shirts = {}
+    make = ms._shirt_sprite
+    monkeypatch.setattr(ms, "_shirt_sprite", lambda number, *a: shirts.setdefault(
+        id(sprite := make(number, *a)), (number, sprite))[1])
+    monkeypatch.setattr(ms, "_blit", lambda img, spr, *a, alpha=1.0, **k: (
+        drawn.__setitem__(shirts[id(spr)][0], alpha) if id(spr) in shirts else None,
+        real(img, spr, *a, alpha=alpha, **k)))
+    xi = _xi("Rōnin FC")
+    r._lineup(ms.Image.new("RGBA", (540, 960)), xi, 5.0, [1.0 + k for k in range(11)])
+    order = [p.number for p in xi.players]
+    assert all(drawn[n] == 1.0 for n in order[:4])
+    assert all(abs(drawn[n] - ms._XI_WAITING) < 1e-6 for n in order[5:])

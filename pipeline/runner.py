@@ -220,8 +220,14 @@ def run_match(profile_id: str, match: Match, *,
                 images = build_visuals(cfg, match, fmt=fmt, on_step=on_step)
 
             on_step("voice", "Synthesising narration voice + subtitles")
+            from .lineup_speech import with_elevens
             from .voice_generator import synthesize
-            audio_path, subtitles = synthesize(cfg, narration)
+            # The elevens are read out by the reel that draws them, in Spanish.
+            # They join the script only here: what is checked, re-checked before
+            # an upload and stored is the narration the model wrote.
+            spoken = (with_elevens(narration, match)
+                      if fmt.vertical and cfg.LANGUAGE == "es" else narration)
+            audio_path, subtitles = synthesize(cfg, spoken)
 
             # --- 2b. Guardrail: keep the reel UNDER 2:59 ------------------
             # The video length is the audio length (the assembler stretches the
@@ -240,6 +246,15 @@ def run_match(profile_id: str, match: Match, *,
             # is bounded by a high safety cap only to avoid hanging forever if the
             # TTS misbehaves — in practice it fits long before then.
             secs = _audio_seconds(audio_path)
+            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and spoken != narration:
+                # First to go, before a word about any goal: the elevens stay on
+                # screen either way, and dropping them costs no LLM call.
+                on_step("duration", f"Voiceover is {secs:.0f}s — showing the elevens "
+                                    "without reading them out")
+                spoken = narration
+                audio_path, subtitles = synthesize(cfg, spoken)
+                secs = _audio_seconds(audio_path)
+            result["elevens_read_out"] = spoken != narration
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel":
                 on_step("duration", f"Voiceover is {secs:.0f}s — trimming to fit "
                                     f"under 2:59")

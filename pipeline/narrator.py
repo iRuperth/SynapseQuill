@@ -13,7 +13,7 @@ import re
 from core import competitions
 from core.llm import call_llm, json_object
 
-from .lineups import Change, changes, formation_in_words
+from .lineups import Change, changes
 from .match_monitor import Match, MissedPenalty
 from .wc_calendar import _phase_for
 
@@ -250,25 +250,13 @@ def _change_line(c: Change) -> str:
     return f"minute {c.minute}: SUBSTITUTION — {told}"
 
 
-def _lineup_line(match: Match) -> str:
-    """What may be said of the starting elevens: the formations, when reported.
-    The names are on screen and not given here, so nobody reads out twenty-two
-    of them — nor anchors a goal's scene on its scorer's name in the opening."""
-    known = [x for x in (match.home_lineup, match.away_lineup) if x is not None]
-    if not known:
-        return ""
-    told = [f"{x.team} in a {x.formation} (say it in words: "
-            f"'{formation_in_words(x.formation)}')" if x.formation else
-            f"{x.team}, formation NOT known (never state one)" for x in known]
-    return f"Starting elevens, shown on screen during the opening (FACTS): {'; '.join(told)}."
-
-
-def _facts_block(match: Match, *, full: bool = False) -> str:
+def _facts_block(match: Match, *, full: bool = False, stats: bool = True) -> str:
     """Build a compact, unambiguous factual summary for the LLM.
 
-    `full` adds what only a whole-match narration has room to tell, the starting
-    elevens and the substitutions. A title, a social post or a twenty-second
-    digest segment is written without them."""
+    `full` adds what only a whole-match narration has room to tell, the
+    substitutions. A title, a social post or a twenty-second digest segment is
+    written without them. `stats=False` leaves the team statistics out: the reel
+    shows them on its final card, and a narrator who has them reads them out."""
     lines = []
     if match.competition:
         lines.append(f"Competition: {match.competition}")
@@ -365,8 +353,6 @@ def _facts_block(match: Match, *, full: bool = False) -> str:
             events.append(told[id(ev)])
         elif full:
             events.append(_change_line(ev))
-    if full and (elevens := _lineup_line(match)):
-        lines.append(elevens)
 
     # Changes alone are not the match: a feed with a score, its substitutions
     # and no scorer still has to be told as one whose goals are not known.
@@ -414,7 +400,7 @@ def _facts_block(match: Match, *, full: bool = False) -> str:
 
     # Optional factual extras (ESPN enrichment). Both are real data; the
     # narrator weaves them in only where they fit and never invents them.
-    stats_line = _stats_summary(match)
+    stats_line = _stats_summary(match) if stats else ""
     if stats_line:
         lines.append(f"Team statistics (FACTS — use to colour the match's "
                      f"character, do not invent any number): {stats_line}")
@@ -464,10 +450,8 @@ def players_left_count(match: Match) -> int | None:
 
 def _stats_summary(match: Match) -> str:
     """One-line 'Team: 53% poss, 11 shots (5 on), 6 corners, 12 fouls' per side
-    from the ESPN boxscore, or '' when no stats were captured. All four numbers
-    are real data the narrator may weave into the BODY where they fit; the
-    closing recap, however, recites only possession and shots (see the CLOSING
-    rule), so corners/fouls stay out of that final summary."""
+    from the ESPN boxscore, or '' when no stats were captured. Real data for the
+    texts and the digests; the single-match reel is narrated without it."""
     if not match.stats:
         return ""
     parts = []
@@ -492,8 +476,7 @@ def _stats_summary(match: Match) -> str:
 
 # Word-length guidance per narration style.
 _LENGTH = {
-    "full": "110-180 words, including the opening presentation, the short "
-            "possession-and-shots recap after the final score, and the closing "
+    "full": "100-170 words, including the opening presentation and the closing "
             "call to action.",
     "digest_short": "VERY SHORT: 30-45 words MAXIMUM — this is one match in a fast daily "
                     "digest. One punchy line on the result and the key goal(s). Do not list "
@@ -517,21 +500,18 @@ def _event_count(match: Match) -> int:
 
 
 def _changes_length(match: Match) -> str:
-    """What the starting elevens and the changes add to the word target. Counted
-    apart from the events: ten substitutions, a normal league match, would push
-    every game into the longest tier and pad its goals."""
+    """What the changes add to the word target. Counted apart from the events:
+    ten substitutions, a normal league match, would push every game into the
+    longest tier and pad its goals."""
     n = len(changes(match))
-    extra = []
-    if match.home_lineup or match.away_lineup:
-        extra.append("ONE sentence for the starting elevens")
-    if n:
-        extra.append(f"{n} short clause{'s' if n > 1 else ''} for the substitutions, one "
-                     "per minute listed, 8-20 words each")
-    return f" On top of that: {' and '.join(extra)}." if extra else ""
+    if not n:
+        return ""
+    return (f" On top of that: {n} short clause{'s' if n > 1 else ''} for the "
+            "substitutions, one per minute listed, 8-20 words each.")
 
 
 def _length_for(match: Match, style: str) -> str:
-    """Word-length guidance, the elevens and the changes included."""
+    """Word-length guidance, the changes included."""
     target = _base_length(match, style)
     return target + _changes_length(match) if style == "full" else target
 
@@ -579,8 +559,7 @@ def _max_tokens_for(match: Match, style: str) -> int:
     base = 700 if n <= 4 else 1000 if n <= 8 else 1400 if n <= 12 else 1900
     # ~60 tokens a clause: two names in and two out, with their accents, cost
     # more than the words they count as.
-    extra = 60 * len(changes(match))
-    return base + extra + (80 if match.home_lineup or match.away_lineup else 0)
+    return base + 60 * len(changes(match))
 
 
 def _extra_rules(match: Match, style: str) -> str:
@@ -590,13 +569,9 @@ def _extra_rules(match: Match, style: str) -> str:
     rules = ""
     if style == "full" and (match.home_lineup or match.away_lineup):
         rules += (
-            "- STARTING ELEVENS: both are ON SCREEN right after your hook. Give them "
-            "ONE sentence there, before the first event, naming the two teams and — "
-            "only where the facts give it — each formation, in words and never in "
-            "digits (e.g. 'así salieron los dos onces: el Espanyol con un tres cuatro "
-            "dos uno y el Celta con un tres cuatro tres'). Where the formation is NOT "
-            "known say just that these are the two elevens ('estos son los onces "
-            "titulares de ambos equipos'). Do NOT read out the players.\n")
+            "- STARTING ELEVENS: both are read out separately, right after your "
+            "opening. Do NOT mention line-ups, formations or who started, and write "
+            "your first event so that it follows on naturally.\n")
     if style == "full" and match.subs:
         rules += (
             "- SUBSTITUTIONS: narrate EVERY one at its minute, saying who comes ON and "
@@ -678,17 +653,10 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             "rules below).\n"
             "- CLOSING: after narrating the last event, crown the match by STATING "
             "THE FINAL SCORE and giving your verdict on the game (e.g. 'y termina "
-            "2 a 2, ¡qué partidazo nos regalaron ambos!'). THEN, when 'Team "
-            "statistics' are given in the facts, add a SHORT spoken recap of the "
-            "key numbers — the BALL POSSESSION of both sides and how many SHOTS "
-            "each took — woven into one natural sentence, never a bare list and "
-            "never reading the stats as a table (e.g. 'y los números lo confirman: "
-            "X dominó con un sesenta por ciento de la posesión y disparó doce "
-            "veces, por las siete de Y'). In THIS final recap mention ONLY "
-            "possession and shots — do NOT recite the corner count here (corners "
-            "are still fine earlier in the body, e.g. as how a goal started). If "
-            "no stats are given, skip this and go "
-            "straight to the call to action. FINALLY finish with a short, natural "
+            "2 a 2, ¡qué partidazo nos regalaron ambos!'). Do NOT recite any "
+            "statistic — no possession, no percentage, no count of shots, no 'los "
+            "números lo confirman': they are on screen while you close, and you are "
+            "not given them. FINALLY finish with a short, natural "
             "call to action inviting viewers to FOLLOW the channel, leave a "
             "LIKE, and — crucially — drop a COMMENT answering THIS EXACT question, "
             f"which already matches what happened in the match: '{comment_q}'. Ask "
@@ -937,7 +905,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
 
     user = (
         "Write the spoken highlight narration for this finished match:\n\n"
-        f"{_facts_block(match, full=style == 'full')}"
+        f"{_facts_block(match, full=style == 'full', stats=style != 'full')}"
     )
 
     messages = [
