@@ -182,6 +182,59 @@ def parse_miss(description: str) -> MissPlay:
     return MissPlay(body=body)
 
 
+# ── A shot that hit the woodwork ───────────────────────────────────────
+# "Chidera Ejuke (Sevilla) hits the bar with a right footed shot from outside the
+#  box. Assisted by Nico Guillén."
+_WOOD = re.compile(
+    r"hits the (left post|right post|post|crossbar|bar) with (?:a |an )?"
+    r"(right footed shot|left footed shot|header|attempt)"
+    rf"(?:\s+from\s+({_ORIGIN_RE}))?{_SITUATION_RE}", re.IGNORECASE)
+# Where on the goal mouth, (u, v) as for a penalty.
+_WOOD_AT = {"bar": (0.12, 1.0), "left post": (-1.0, 0.42), "right post": (1.0, 0.42),
+            "post": (1.0, 0.42)}
+WOOD_ES = {"bar": "Al larguero", "left post": "Al palo izquierdo",
+           "right post": "Al palo derecho", "post": "Al palo"}
+
+
+@dataclass(frozen=True)
+class WoodPlay:
+    """What the sentence states about a shot off the woodwork."""
+    part: str = "bar"
+    body: str | None = None
+    origin: str | None = None
+    assist: str = ""
+    assist_type: str = ""
+    situation: str = ""
+
+    @property
+    def target(self) -> tuple[float, float]:
+        return _WOOD_AT.get(self.part, _WOOD_AT["bar"])
+
+    @property
+    def where(self) -> str:
+        return WOOD_ES.get(self.part, "Al larguero")
+
+
+def parse_woodwork(description: str) -> WoodPlay:
+    """Read ESPN's sentence for a shot off the post or the bar. What it does not
+    state stays unset, as in parse()."""
+    text = " ".join((description or "").split())
+    m = _WOOD.search(text)
+    if not m:
+        part = "post" if re.search(r"\bpost\b", text, re.IGNORECASE) else "bar"
+        return WoodPlay(part=part)
+    situation = _SITUATIONS.get((m.group(4) or "").lower(), "")
+    assist = assist_type = ""
+    if a := _ASSIST.search(text):
+        assist = a.group(1).strip()
+        assist_type = _ASSIST_TYPES.get((a.group(2) or "").lower(), "")
+        situation = situation or _SITUATIONS.get((a.group(3) or "").lower(), "")
+    return WoodPlay(part=m.group(1).lower().replace("crossbar", "bar"),
+                    body=_BODIES.get(m.group(2).lower()),
+                    origin=_ORIGINS.get((m.group(3) or "").lower()),
+                    assist=assist, assist_type=assist_type, situation=situation)
+
+
 # ── On-screen Spanish ───────────────────────────────────────────────────
 BODY_ES = {"right": "Con la derecha", "left": "Con la izquierda",
            "head": "De cabeza"}

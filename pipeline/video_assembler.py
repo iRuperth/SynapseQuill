@@ -260,6 +260,8 @@ def _sfx_cues(scenes) -> list[tuple[float, str]]:
             cues.append((sc.impact if sc.impact is not None else sc.start + 0.12, "red"))
         elif sc.kind == "miss" and sc.impact is not None and sc.event.outcome != "wide":
             cues.append((sc.impact, "red"))
+        elif sc.kind == "woodwork" and sc.impact is not None:
+            cues.append((sc.impact, "impact"))
         elif sc.kind == "final":
             cues.append((sc.start + 0.15, "final_whistle"))
     return cues

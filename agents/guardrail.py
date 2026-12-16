@@ -113,6 +113,8 @@ def _named_players(match: Match) -> list[str]:
     return list(dict.fromkeys([g.player for g in match.goals]
                               + [c.player for c in match.cards]
                               + [p.player for p in match.missed_pens]
+                              + [w.player for w in match.woodwork]
+                              + [k.player for k in match.shootout]
                               + [n for s in match.subs for n in (s.on, s.off)]))
 
 
@@ -619,6 +621,8 @@ def _fact_name_tokens(match: Match) -> set:
     parts += _named_players(match)
     for p in match.missed_pens:
         parts += [p.team, p.keeper, p.description]
+    for w in match.woodwork:
+        parts += [w.team, w.description]
     parts += list((match.stats or {}).keys())
     tokens = set()
     for part in parts:
@@ -1102,7 +1106,8 @@ def _relative_minute_issues(match: Match, text: str) -> list[str]:
     the players it names; what nothing pins down is left alone."""
     from pipeline.scene_timeline import minute_num
     folded = _fold(text)
-    events = [(e.minute, e.player) for e in [*match.goals, *match.cards, *match.missed_pens]]
+    events = [(e.minute, e.player)
+              for e in [*match.goals, *match.cards, *match.missed_pens, *match.woodwork]]
     ends = [m.start() for m in _SENT_END.finditer(folded)]
     marks = sorted([(m.start(), "abs", m) for m in _MINUTE_SAID.finditer(folded)]
                    + [(m.start(), "rel", m) for m in _RELATIVE_MINUTE.finditer(folded)],
@@ -1156,7 +1161,7 @@ def _anticipation_issues(match: Match, text: str) -> list[str]:
     from pipeline.scene_timeline import minute_num
     folded = _fold(text)
     players = [*(g.player for g in match.goals), *(c.player for c in match.cards),
-               *(p.player for p in match.missed_pens)]
+               *(p.player for p in match.missed_pens), *(w.player for w in match.woodwork)]
     starts = [s for p in players for s, _ in _all_name_spans(p, folded)]
     if not starts:
         return []
@@ -1165,7 +1170,7 @@ def _anticipation_issues(match: Match, text: str) -> list[str]:
                        default=0)]
     minutes = {str(minute_num(m)) for m in
                [*(g.minute for g in match.goals), *(c.minute for c in match.cards),
-                *(p.minute for p in match.missed_pens)]}
+                *(p.minute for p in match.missed_pens), *(w.minute for w in match.woodwork)]}
     again = {m.group(1) for m in _MINUTE_SAID.finditer(folded, len(head))}
     said = next((m.group(1) for m in _MINUTE_SAID.finditer(head)
                  if m.group(1) in minutes and m.group(1) in again), None)

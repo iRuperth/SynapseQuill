@@ -71,6 +71,27 @@ class MissedPenalty:
 
 
 @dataclass
+class Woodwork:
+    """A shot in play that hit the post or the bar. Told, and drawn, at its
+    minute; a penalty that does so is a MissedPenalty, and a shoot-out kick a
+    Kick."""
+    player: str
+    team: str
+    minute: str
+    part: str            # "bar" | "left post" | "right post" | "post"
+    description: str = ""  # the provider's own sentence
+
+
+@dataclass
+class Kick:
+    """One kick of a penalty shoot-out."""
+    player: str
+    team: str
+    scored: bool
+    number: int = 0      # the side's 1st, 2nd... kick
+
+
+@dataclass
 class Player:
     name: str
     label: str = ""      # the short form drawn under the shirt
@@ -147,6 +168,8 @@ class Match:
     away_lineup: Lineup | None = None
     subs: list[Sub] = field(default_factory=list)
     missed_pens: list[MissedPenalty] = field(default_factory=list)
+    woodwork: list[Woodwork] = field(default_factory=list)
+    shootout: list[Kick] = field(default_factory=list)
 
     @property
     def is_finished(self) -> bool:

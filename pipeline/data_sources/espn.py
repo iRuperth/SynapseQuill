@@ -22,7 +22,8 @@ from datetime import date, timedelta
 import requests
 
 from pipeline.lineups import formation_from, rows_by_formation, rows_by_number
-from pipeline.match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Player, Sub
+from pipeline.match_monitor import (Card, Goal, Kick, Lineup, Match, MissedPenalty, Player,
+                                    Sub, Woodwork)
 
 from .base import FootballDataSource
 from .crests import crest_for
@@ -352,6 +353,8 @@ class EspnSource(FootballDataSource):
         match.goals, match.cards = self._events(data)
         match.stats = _team_stats(data)
         match.missed_pens = _missed_penalties(data)
+        match.woodwork = _woodwork(data, match.home, match.away)
+        match.shootout = _shootout(data, match.home, match.away) if match.went_to_penalties else []
         match.notes = _key_notes(data)
         match.subs = _substitutions(data)
         match.home_lineup, match.away_lineup = _lineups(data)
@@ -429,7 +432,7 @@ def _team_stats(summary: dict) -> dict:
 # not scored is NOT here: it is an event of its own, see _missed_penalties. The
 # kicks of a shoot-out are, because the commentary is the only place ESPN has them.
 _NOTE_RE = re.compile(
-    r"\b(VAR|overturned|disallowed|ruled out|hits the (?:post|bar|crossbar)|"
+    r"\b(VAR|overturned|disallowed|ruled out|"
     r"off the (?:post|bar|crossbar)|draws a foul in the penalty area|"
     r"penalty conceded by)\b", re.IGNORECASE)
 _NOT_SCORED = re.compile(r"^\s*penalty (?:saved|missed)\b", re.IGNORECASE)
@@ -468,6 +471,59 @@ _PEN_SAVED = re.compile(r"^\s*penalty saved\b", re.IGNORECASE)
 _PEN_KEEPER = re.compile(r"\bsaved\b.*?\bby\s+(.+?)\s*\([^()]*\)\s*\.?\s*$", re.IGNORECASE)
 _PEN_WOODWORK = re.compile(r"\bhits the (?:left |right )?(?:post|bar|crossbar)\b",
                            re.IGNORECASE)
+
+
+def _side_named(name: str, home: str, away: str) -> str:
+    """The match's own name for a side the commentary calls something shorter:
+    "Cartagena" -> "FC Cartagena"."""
+    def fold(x):
+        return unicodedata.normalize("NFKD", x).encode("ascii", "ignore").decode().lower()
+    n = fold(name)
+    for side in (home, away):
+        f = fold(side)
+        if n and (n in f or f in n):
+            return side
+    return name
+
+
+# "Chidera Ejuke (Sevilla) hits the bar with a right footed shot from outside the
+# box." A penalty that does is a "Penalty missed!" line, told as a missed penalty.
+_WOODWORK = re.compile(r"^([^.!?()]+?)\s+\(([^()]+)\)\s+hits the "
+                       r"(left post|right post|post|crossbar|bar)\b", re.IGNORECASE)
+
+
+def _woodwork(summary: dict, home: str, away: str) -> list[Woodwork]:
+    """Every shot in play that hit the post or the bar, at its minute. They used
+    to reach the narrator only as notes, and with no scene the voice told FC
+    Cartagena 1-1 Sevilla's two over whatever was on screen."""
+    out = []
+    for c in summary.get("commentary") or []:
+        text = " ".join((c.get("text") or "").split())
+        m = _WOODWORK.match(text)
+        if not m or text.lower().startswith("penalty"):
+            continue
+        out.append(Woodwork(player=m.group(1).strip(),
+                            team=_side_named(m.group(2), home, away),
+                            minute=_minute(c.get("time"), "?"),
+                            part=m.group(3).lower().replace("crossbar", "bar"),
+                            description=text))
+    return out
+
+
+def _shootout(summary: dict, home: str, away: str) -> list[Kick]:
+    """A penalty shoot-out kick by kick, scored and missed, from the summary's
+    own list — the commentary notes carry only the misses. Names as the squad
+    lists them where they can be found there."""
+    names = {a.get("id"): a.get("displayName") for r in summary.get("rosters") or []
+             for a in ((p.get("athlete") or {}) for p in r.get("roster") or [])}
+    out = []
+    for side in summary.get("shootout") or []:
+        team = _side_named(side.get("team", ""), home, away)
+        for shot in side.get("shots") or []:
+            out.append(Kick(player=names.get(shot.get("playerId")) or shot.get("player", ""),
+                            team=team, scored=bool(shot.get("didScore")),
+                            number=int(shot.get("shotNumber") or 0)))
+    return out
 
 
 def _missed_penalties(summary: dict) -> list[MissedPenalty]:

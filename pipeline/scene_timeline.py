@@ -27,16 +27,17 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from .lineups import Change, changes
-from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
+from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty, Woodwork
 from .scoreline import running_scores
 
 
 @dataclass
 class Scene:
-    kind: str          # hook | lineup | goal | card | miss | sub | final | outro
+    kind: str          # hook | lineup | goal | card | miss | woodwork | sub | shootout
+    #                    | final | outro
     start: float
     end: float
-    event: Goal | Card | MissedPenalty | Change | None = None
+    event: Goal | Card | MissedPenalty | Woodwork | Change | None = None
     impact: float | None = None               # goal: ball in the net; red card:
     #                                           shown; miss: saved, or off target
     score_before: tuple[int, int] | None = None   # scorebug before the impact
@@ -50,8 +51,8 @@ class Scene:
 
 # Shortest time each kind of scene stays up: long enough to read, short enough
 # that a busy match still fits. Scaled down together when a reel is too short.
-_MIN = {"hook": 2.2, "lineup": 1.5, "goal": 2.0, "card": 1.6, "miss": 2.0, "sub": 1.4,
-        "final": 3.0, "outro": 3.0}
+_MIN = {"hook": 2.2, "lineup": 1.5, "goal": 2.0, "card": 1.6, "miss": 2.0, "woodwork": 2.2,
+        "sub": 1.4, "shootout": 4.0, "final": 3.0, "outro": 3.0}
 # What each eleven gets when the opening leaves room for it, and what a change
 # the voice skipped gets on screen, after the goal before it has had its own.
 _LINEUP_GOOD = 2.6
@@ -95,6 +96,10 @@ _MISS_WORDS = {"falla", "fallo", "fallado", "parada", "paradon", "detiene",
                "travesano", "madera", "fuera", "arriba", "alto", "alta", "nubes",
                "desvia", "desperdicia", "perdona", "erra", "yerra", "marra"}
 _PEN_WORDS = {"penal", "penalti", "penalty", "once", "lanzamiento"}
+# The word a shot off the woodwork lands on: "¡al larguero!", "se estrella en el palo".
+_WOOD_WORDS = {"larguero", "travesano", "palo", "poste", "madera", "cruceta", "repele"}
+# Where a shoot-out starts being told: "En la tanda de penaltis…".
+_SHOOTOUT_WORDS = {"tanda", "penaltis", "penales", "penalties"}
 _FINAL_WORDS = {"termina", "termino", "terminado", "finaliza", "finalizo",
                 "acaba", "acabo", "concluye", "concluyo", "pitido", "pitazo",
                 "silbatazo", "final"}
@@ -142,7 +147,8 @@ def minute_key(minute: str) -> tuple[int, int]:
     return minute_num(base), int(extra) if extra.strip().isdigit() else 0
 
 
-def events_in_order(match: Match) -> list[tuple[str, Goal | Card | MissedPenalty | Change]]:
+def events_in_order(match: Match) -> list[tuple[str, Goal | Card | MissedPenalty | Woodwork
+                                                | Change]]:
     """Goals, cards, missed penalties and changes in the order the narrator is
     given them (and so narrates them): goals first, then cards, stably sorted by
     minute, and each missed penalty and change slotted in after whatever had
@@ -152,6 +158,7 @@ def events_in_order(match: Match) -> list[tuple[str, Goal | Card | MissedPenalty
     events: list[tuple[str, Goal | Card | MissedPenalty | Change]] = \
         [("goal", g) for g in match.goals]
     events += [("card", c) for c in sorted(match.cards, key=lambda c: minute_num(c.minute))]
+    events += [("woodwork", w) for w in match.woodwork]
     events.sort(key=lambda e: minute_num(e[1].minute))
 
     later = [(minute_key(p.minute), "miss", p) for p in match.missed_pens]
@@ -407,13 +414,18 @@ def build(match: Match, subtitles: list[dict], total: float, *,
     anchored = [p for p in picks if p is not None]
     after = anchored[-1] + 1 if anchored else len(toks) // 3
     final_i = _first(toks, _FINAL_WORDS, after)
-    # A shoot-out is told after the last event and before the closing. The final
-    # card, "PENALTIS 0-2" on it, comes up as the voice reaches the kicks: FC
-    # Cartagena 1-1 Sevilla kept its last booking on screen through all of them.
+    # A shoot-out is told after the last event and before the closing: FC
+    # Cartagena 1-1 Sevilla kept its last booking on screen through every kick.
+    # With the kicks on record they get a scene of their own as the voice
+    # reaches them; without, the final card — "PENALTIS 0-2" on it — comes up.
+    t_kicks = None
     if match.went_to_penalties or match.status == "PEN":
-        kicks = _first(toks, {"tanda", "penaltis", "penales", "penalties"}, after)
+        kicks = _first(toks, _SHOOTOUT_WORDS, after)
         if kicks is not None and (final_i is None or kicks < final_i):
-            final_i = kicks
+            if match.shootout:
+                t_kicks = times[kicks] - _PRE_ROLL
+            else:
+                final_i = kicks
     if final_i is None:
         final_i = _first(toks, {"posesion"}, after)
     cta_i = _first(toks, _CTA_WORDS, (final_i if final_i is not None else after) + 1)
@@ -481,6 +493,13 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                     if toks[j] in _MISS_WORDS]
             if said:
                 impact = times[said[0]]
+        if kind == "woodwork":
+            # The ball hits the bar on the word that says so.
+            nxt = next((p for p in picks[e + 1:] if p is not None), len(toks))
+            said = [j for j in range(max(prev + 1, pos - 6), min(nxt, pos + 30))
+                    if toks[j] in _WOOD_WORDS]
+            if said:
+                impact = times[said[0]]
         if kind == "card" and ev.color == "Red":
             nxt = next((p for p in picks[e + 1:] if p is not None), len(toks))
             said = [j for j in range(max(prev + 1, pos - 10), min(nxt, pos + 12))
@@ -527,15 +546,16 @@ def build(match: Match, subtitles: list[dict], total: float, *,
             elevens = []
         xi_at = [t_xi + (first - t_xi) * k / len(elevens) for k in range(len(elevens))]
 
+    kicks_shown = [t_kicks] if t_kicks is not None else []
     kinds = (["hook"] + ["lineup"] * len(elevens) + [events[e][0] for e in shown]
-             + ["final", "outro"])
+             + ["shootout"] * len(kicks_shown) + ["final", "outro"])
     # Time to read the statistics, out of what the closing has beyond its own.
     hold = _MIN["final"]
     stats = match.stats or {}
     if stats.get(match.home) and stats.get(match.away):
         hold = max(hold, min(_FINAL_WITH_STATS, total - _MIN["outro"] - t_final))
-    starts = _settle(kinds, [0.0, *xi_at, *(wanted[e] for e in shown), t_final, t_cta], total,
-                     hold)
+    starts = _settle(kinds, [0.0, *xi_at, *(wanted[e] for e in shown), *kicks_shown, t_final,
+                             t_cta], total, hold)
     ends = starts[1:] + [total]
 
     scenes = []
@@ -559,7 +579,7 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                 scene.impact = max(scene.start + min(0.7, dur * 0.4), hit)
                 if passes[e] is not None and scene.start <= passes[e] < scene.impact:
                     scene.pass_at = passes[e]
-            elif kind == "miss":
+            elif kind in ("miss", "woodwork"):
                 dur = scene.end - scene.start
                 hit = impacts[e]
                 if hit is None or not (scene.start + 0.8 <= hit <= scene.end - 0.6):

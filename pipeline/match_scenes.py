@@ -28,6 +28,7 @@ import random
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
@@ -1199,7 +1200,7 @@ class ReelRenderer:
 
     def _shake(self, t: float) -> tuple[float, float]:
         for sc in self.scenes:
-            post = sc.kind == "miss" and sc.event.outcome == "woodwork"
+            post = (sc.kind == "miss" and sc.event.outcome == "woodwork") or sc.kind == "woodwork"
             hit = sc.impact if sc.kind in ("goal", "card") or post else None
             if hit is not None and 0 <= t - hit < 0.35:
                 k = (1 - (t - hit) / 0.35) * 14
@@ -1313,8 +1314,10 @@ class ReelRenderer:
         return self._draw(sc, lt)
 
     def _settle_time(self, sc: Scene) -> float:
-        if sc.kind in ("goal", "card", "miss") and sc.impact is not None:
+        if sc.kind in ("goal", "card", "miss", "woodwork") and sc.impact is not None:
             return sc.impact - sc.start + 1.2
+        if sc.kind == "shootout":
+            return self._kick_times(sc)[-1] + 0.6 if self.m.shootout else 1.0
         if sc.kind == "lineup":
             called = [t for t in sc.named if t is not None]
             return max([1.6, *(t - sc.start + _XI_LIGHT + 0.1 for t in called)])
@@ -1336,6 +1339,10 @@ class ReelRenderer:
             self._subs(img, sc, lt)
         elif sc.kind == "miss":
             self._miss(img, sc, lt)
+        elif sc.kind == "woodwork":
+            self._woodwork(img, sc, lt)
+        elif sc.kind == "shootout":
+            self._shootout(img, sc, lt)
         elif sc.kind == "final":
             self._final(img, lt)
         else:
@@ -1777,6 +1784,71 @@ class ReelRenderer:
             _blit(img, _text_sprite(foot, "cond", _fit(foot, "cond", 34, self.W * 0.84), MUTED),
                   self.W / 2, y1 - 30, alpha=_out(_p(it, 0.2, 0.35)))
 
+    # -- a shot off the woodwork --
+    def _woodwork(self, img: Image.Image, sc: Scene, lt: float) -> None:
+        """Drawn like a goal that ends on the frame of the goal: the shot from
+        where it was struck and, on the narrator's word, the ball against the
+        bar or the post — a ring, a shake, and a score that does not move."""
+        w = sc.event
+        it = lt - (sc.impact - sc.start)
+        color = self.acc(w.team)
+        self._scorebug(img, sc.score_before, lt)
+        play = goal_play.parse_woodwork(w.description)
+        if it >= 0:
+            self._headline(img, "¡AL LARGUERO!" if play.part == "bar" else "¡AL PALO!", color,
+                           it, size=124)
+        else:
+            self._headline(img, _minute_label(w.minute), color, lt, size=140, pop_at=0.05)
+        self._names(img, w.player, f"{w.team}  ·  {_minute_label(w.minute)}", color, lt)
+
+        x0, y0, x1, y1 = self._panel(img, lt, bottom=_GOAL_PANEL_BOTTOM)
+        if play.origin not in _ZONES:
+            # Where it was struck is not on record: the side's crest, ringing.
+            self._crest_panel(img, w.team, color, lt, it, (x0, y0, x1, y1))
+            return
+        chips = [goal_play.BODY_ES.get(play.body or ""), goal_play.ORIGIN_ES.get(play.origin),
+                 play.where if it >= 0 else "", goal_play.SITUATION_ES.get(play.situation)]
+        rows = self._chip_layout([[c for c in chips[:2] if c], [c for c in chips[2:] if c]])
+        assist = goal_play.assist_line(play)
+        box = (x0 + 14, y0 + 14, x1 - 14, y1 - 26 - len(rows) * 52 - (44 if assist else 0))
+        size = (box[2] - box[0], box[3] - box[1])
+        shot = _Shot(start=_ZONES[play.origin][1], target=play.target, zone=play.origin,
+                     head=play.body == "head")
+        key = id(sc)
+        if key not in self._pitch_cache:
+            pts = _points(shot)
+            base, pitch = _pitch_base((0, 64, *size), _span(pts, shot.zone, _HALF + 3.5), pts)
+            mask = Image.new("L", base.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, base.width - 1, base.height - 1],
+                                                   radius=20, fill=255)
+            self._pitch_cache = {key: (base, pitch, mask)}
+        base, pitch, mask = self._pitch_cache[key]
+        layer = base.copy()
+        legs = _legs(shot)
+        starts, durs = _schedule(legs, sc.impact - sc.start, None)
+        # The ball stops on the woodwork; it never goes in.
+        _draw_shot(layer, pitch, shot, color, lt, min(it, -0.001), legs, starts, durs, set())
+        if it >= 0:
+            cx, cy = pitch(*legs[-1].at(1.0))
+            mark = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(mark)
+            for k in range(3):
+                q = _p(it, k * 0.1, 0.6)
+                if 0 < q < 1:
+                    r = 18 + 80 * q
+                    d.ellipse([cx - r, cy - r, cx + r, cy + r],
+                              outline=(*WHITE, int(235 * (1 - q))), width=6)
+            layer.alpha_composite(mark)
+        view = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+        view.paste(layer, (0, 0), mask)
+        a = _out(_p(lt, 0.05, 0.35))
+        _blit(img, view, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2 + (1 - a) * 60, alpha=a)
+        self._chips(img, rows, box[3] + 36, lt, 0.45, color)
+        if assist:
+            a = _out(_p(lt, 0.75, 0.35))
+            _blit(img, _text_sprite(assist, "cond", _fit(assist, "cond", 34, self.W * 0.84),
+                                    MUTED), self.W / 2, y1 - 30, alpha=a)
+
     # -- goal --
     def _goal(self, img: Image.Image, sc: Scene, lt: float) -> None:
         g: Goal = sc.event
@@ -1996,6 +2068,74 @@ class ReelRenderer:
         return ""
 
     # -- final whistle --
+    # -- the penalty shoot-out --
+    def _kicks(self) -> list:
+        """The kicks in the order they are shown: the sides' first kicks, then
+        their second ones, and so on, home first."""
+        by_side = [sorted((k for k in self.m.shootout if k.team == team), key=lambda k: k.number)
+                   for team in (self.m.home, self.m.away)]
+        return [k for row in zip_longest(*by_side) for k in row if k is not None]
+
+    def _kick_times(self, sc: Scene) -> list[float]:
+        """When each kick appears, in seconds of the scene: spread over most of
+        it, so the list fills while the voice tells the shoot-out."""
+        kicks = self._kicks()
+        if not kicks:
+            return [0.0]
+        span = max(0.6, min(1.1, ((sc.end - sc.start) * 0.85 - 0.9) / len(kicks)))
+        return [0.9 + span * i for i in range(len(kicks))]
+
+    def _shootout(self, img: Image.Image, sc: Scene, lt: float) -> None:
+        """Every kick of the shoot-out, each side in its column under its crest:
+        a tick for a goal, a cross for a miss, appearing one by one beneath the
+        shoot-out score."""
+        m, W = self.m, self.W
+        q = _back(_p(lt, 0.0, 0.35))
+        _blit(img, _pill_sprite("TANDA DE PENALTIS", "head", 58, INK, (*GOLD, 255), pad_x=30,
+                                pad_y=10), W / 2, self.Y(0.135), alpha=min(1.0, q * 1.5), scale=q)
+        cy, size = self.Y(0.23), int(W * 0.17)
+        a = _out(_p(lt, 0.1, 0.4))
+        for team, url, accent, fx in ((m.home, m.home_logo, self.home_acc, 0.2),
+                                      (m.away, m.away_logo, self.away_acc, 0.8)):
+            _blit(img, _crest_sprite(url, size, team, accent), self.X(fx), cy, alpha=a)
+        dash = Image.new("RGBA", (34, 12), (0, 0, 0, 0))
+        ImageDraw.Draw(dash).rounded_rectangle([0, 0, 33, 11], radius=5, fill=WHITE)
+        _scoreline(img, m.home_pens or 0, m.away_pens or 0, W / 2, cy, size=150,
+                   offset=W * 0.075, room=W * 0.56 - size, dash=dash, alpha=a, stroke=6,
+                   stroke_fill=INK, shadow=True)
+
+        x0, y0, x1, y1 = self._panel(img, lt, top=0.305)
+        kicks, times = self._kicks(), self._kick_times(sc)
+        per_side = max(1, max(sum(k.team == t for k in kicks) for t in (m.home, m.away)))
+        row = min(86.0, (y1 - y0 - 40) / per_side)
+        col_w = (x1 - x0) / 2
+        seen = {m.home: 0, m.away: 0}
+        for k, at in zip(kicks, times, strict=True):
+            n = seen[k.team]
+            seen[k.team] += 1
+            if lt < at:
+                continue
+            p = _out(_p(lt, at, 0.3))
+            left = x0 + (0 if k.team == m.home else col_w) + 34
+            y = y0 + 20 + row * n + row / 2
+            r = min(26, row * 0.32)
+            icon = Image.new("RGBA", (int(2 * r + 8), int(2 * r + 8)), (0, 0, 0, 0))
+            d = ImageDraw.Draw(icon)
+            c = r + 4
+            d.ellipse([4, 4, 4 + 2 * r, 4 + 2 * r], fill=(*(ON_GREEN if k.scored else RED), 255))
+            if k.scored:
+                d.line([(c - r * 0.45, c + r * 0.02), (c - r * 0.1, c + r * 0.38),
+                        (c + r * 0.48, c - r * 0.36)], fill=WHITE, width=max(3, int(r * 0.22)))
+            else:
+                for sgn in (-1, 1):
+                    d.line([(c - r * 0.38, c - sgn * r * 0.38), (c + r * 0.38, c + sgn * r * 0.38)],
+                           fill=WHITE, width=max(3, int(r * 0.22)))
+            _blit(img, icon, left + r, y, alpha=p, scale=0.6 + 0.4 * _back(_p(lt, at, 0.3)))
+            name, fsize = _fit_name(k.player, "cond", min(44, int(row * 0.5)),
+                                    col_w - 2 * r - 70)
+            _blit(img, _text_sprite(name.upper(), "cond", fsize, WHITE if k.scored else MUTED),
+                  left + 2 * r + 18 + (1 - p) * 30, y, alpha=p, anchor="l")
+
     def _final(self, img: Image.Image, lt: float) -> None:
         m, W = self.m, self.W
         label = "FINAL"

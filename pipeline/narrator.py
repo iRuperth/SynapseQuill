@@ -228,6 +228,26 @@ def _fmt_date(d: str) -> str:
 _NOT_SCORED = {"saved": "SAVED", "woodwork": "hit the woodwork", "wide": "off target"}
 
 
+def _wood_line(w) -> str:
+    """A shot off the woodwork, as a fact with a scene of its own."""
+    part = {"bar": "THE BAR", "left post": "THE LEFT POST", "right post": "THE RIGHT POST"
+            }.get(w.part, "THE POST")
+    return (f"minute {w.minute}: SHOT OFF {part} by {w.player} of {w.team} — how it happened "
+            f"(a FACT; tell it in one short sentence that says 'larguero' or 'palo'): "
+            f"{w.description}")
+
+
+def _kicks_line(match: Match) -> str:
+    """Every kick of a shoot-out, side by side, scored and missed."""
+    sides = []
+    for team in (match.home, match.away):
+        kicks = sorted((k for k in match.shootout if k.team == team), key=lambda k: k.number)
+        if kicks:
+            sides.append(f"{team}: " + ", ".join(
+                f"{k.player} {'scored' if k.scored else 'missed'}" for k in kicks))
+    return "; ".join(sides)
+
+
 def _miss_line(p: MissedPenalty) -> str:
     """A penalty that did not go in, as a fact of its own."""
     how = _NOT_SCORED.get(p.outcome, "not scored")
@@ -274,6 +294,10 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
             f"Penalty shootout (a FACT — you MUST state that the tie was decided "
             f"on penalties AND give this shootout score): {match.home} "
             f"{match.home_pens} - {match.away_pens} {match.away} on penalties{adv}.")
+        if match.shootout:
+            lines.append(f"Shoot-out kicks (FACTS; the screen lists them all, so tell the "
+                         f"shoot-out in a few sentences — who missed, how, and the score): "
+                         f"{_kicks_line(match)}.")
     # Tone guidance from the result's shape (blowout / close / draw / penalties /
     # comeback). The model conveys this in its own respectful words.
     character = describe_match(match)
@@ -338,6 +362,8 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
     for kind, ev in events_in_order(match):
         if kind == "miss":
             timed.append((minute_key(ev.minute), _miss_line(ev)))
+        elif kind == "woodwork":
+            timed.append((minute_key(ev.minute), _wood_line(ev)))
         elif kind != "sub":
             timed.append((minute_key(ev.minute), told[id(ev)]))
     # The play-by-play notes go in at their minute. Listed apart, after the
@@ -356,7 +382,7 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
     events = [line for _, line in timed] + kicks
     extra_time = any(k[0] > 90 for k, _ in timed)
 
-    if match.goals or match.cards or match.missed_pens:
+    if match.goals or match.cards or match.missed_pens or match.woodwork:
         lines.append("Match events in chronological order (narrate ALL of them, in this order):")
         lines += [f"  - {line}" for line in events]
     elif not (match.home_goals or match.away_goals):
@@ -492,7 +518,7 @@ def _event_count(match: Match) -> int:
     given a budget for a much quieter match and kept dropping the last few
     events. The substitutions are not narrated, see change_speech."""
     return (len(match.goals) + len(match.cards) + len(match.notes or [])
-            + len(match.missed_pens))
+            + len(match.missed_pens) + len(match.woodwork))
 
 
 def _length_for(match: Match, style: str) -> str:
