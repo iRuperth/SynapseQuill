@@ -77,6 +77,29 @@ CLUBES_GRANDES = [
 # League or a qualifier belong on this channel at all.
 SELECCION = ["Spain"]
 
+# What the channel says about a club whenever it plays: said beside its name in
+# the reel's opening, and written as a sentence of its own in the description.
+# Rōnin FC is Ibai Llanos's club, and he is how most viewers know it.
+CLUB_NOTES = {
+    "Rōnin": {"said": "el equipo de Ibai",
+              "written": "El Rōnin FC es el equipo de Ibai Llanos."},
+}
+
+
+def _fold_words(name: str) -> set[str]:
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    return set(re.findall(r"[a-z0-9]+", plain.lower()))
+
+
+def club_note(team: str) -> dict:
+    """The note for `team`, matched on whole words ("Rōnin" ~ "Rönin Futbol
+    Club"), or {}."""
+    words = _fold_words(team)
+    return next((note for club, note in CLUB_NOTES.items()
+                 if _fold_words(club) <= words), {})
+
+
 # key -> preset. `provider` picks the data source; the id fields are read by
 # that source (apifootball uses league_id/season; thesportsdb uses tsdb_league).
 COMPETITIONS = {

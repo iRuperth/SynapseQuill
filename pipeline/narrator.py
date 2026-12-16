@@ -1196,7 +1196,9 @@ def _summary_lead(match: Match) -> str:
     if match.went_to_penalties:
         line += f" ({match.home_pens}-{match.away_pens} en penaltis)"
     comp = competitions.name_es(match.competition)
-    return f"{line} · {comp}." if comp else f"{line}."
+    line = f"{line} · {comp}." if comp else f"{line}."
+    notes = [competitions.club_note(t).get("written") for t in (match.home, match.away)]
+    return " ".join([line, *dict.fromkeys(n for n in notes if n)])
 
 
 def youtube_metadata(match: Match, *, language: str = "es", provider: str | None = None,

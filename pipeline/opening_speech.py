@@ -11,6 +11,8 @@ starting elevens follow it; the narrator begins at the first event.
 
 import re
 
+from core import competitions
+
 from .lineup_speech import _and, _of_team
 from .match_monitor import Match
 
@@ -42,17 +44,23 @@ def opening_line(match: Match, *, venue: bool = True) -> str:
     as a draw — how it was settled."""
     total = (match.home_goals or 0) + (match.away_goals or 0)
     kind = "partidazo" if total >= 5 else _KINDS[sum(map(ord, str(match.fixture_id))) % 3]
-    home, away = _the(match.home), _the(match.away)
-    line = f"Resumen del {kind} entre {home} {_and(away)} {away}"
-    line += _where(match.venue) if venue else ""
+    # A club the channel says something about gets it beside its name: "entre
+    # el Rōnin FC, el equipo de Ibai, y el CE La Romànica".
+    notes = [competitions.club_note(t).get("said", "") for t in (match.home, match.away)]
+    home, away = (f"{_the(t)}, {n}" if n else _the(t)
+                  for t, n in zip((match.home, match.away), notes, strict=True))
+    line = f"Resumen del {kind} entre {home}{',' if notes[0] else ''} {_and(away)} {away}"
+    rest = _where(match.venue) if venue else ""
     if match.went_to_penalties and match.home_pens != match.away_pens:
         winner = match.home if match.home_pens > match.away_pens else match.away
-        line += f", que ganó {_the(winner)} en los penaltis"
+        rest += f", que ganó {_the(winner)} en los penaltis"
     elif match.status == "PEN":
-        line += ", que se decidió en los penaltis"
+        rest += ", que se decidió en los penaltis"
     elif match.status == "AET":
-        line += ", que se decidió en la prórroga"
-    return line + "."
+        rest += ", que se decidió en la prórroga"
+    if notes[1] and rest:
+        line += "," if rest.startswith(" ") else ""
+    return line + rest + "."
 
 
 def with_opening(narration: str, match: Match, *, venue: bool = True) -> str:

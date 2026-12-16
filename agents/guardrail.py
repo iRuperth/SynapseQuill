@@ -16,6 +16,7 @@ import re
 
 from json_repair import repair_json
 
+from core.competitions import club_note
 from core.llm import call_llm, extract_json
 from pipeline.match_monitor import Match
 
@@ -604,6 +605,10 @@ def _fact_name_tokens(match: Match) -> set:
     """
     parts = [match.home, match.away, match.venue, match.city, match.country,
              match.competition]
+    # What the channel says about a club ("el equipo de Ibai Llanos") is ours,
+    # written from its config into the opening and the description.
+    for team in (match.home, match.away):
+        parts += list(club_note(team).values())
     for ev in [*match.goals, *match.cards]:
         parts += [ev.player, ev.team, getattr(ev, "description", ""),
                   getattr(ev, "reason", "")]
