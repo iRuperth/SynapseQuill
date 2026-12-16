@@ -668,6 +668,11 @@ def standings(slug: str = "esp.1", max_age: float | None = None) -> list[dict]:
     return rows
 
 
+def league_teams(slug: str = "esp.1") -> list[str]:
+    """The clubs in a league this season, from its table (cached per day)."""
+    return [row["team"] for row in standings(slug) if row.get("team")]
+
+
 def _flatten_standings(data: dict) -> list[dict]:
     """ESPN standings JSON -> [{rank, team, abbr, flag, played, won, draw,
     lost, gf, ga, gd, points}], sorted by rank."""

@@ -56,7 +56,11 @@ import re
 # (see multi.Leg.wants), so the short form here still matches a provider's long
 # official name.
 CLUBES_GRANDES = [
-    # Spain — every LaLiga club, so any of them in Europe or the Copa is filmed.
+    # Spain — every club in LaLiga THIS season, read from its table (see
+    # data_sources/multi.py): the names below were last season's, and CE Europa
+    # 1-0 Málaga went unfilmed with Málaga promoted. They stay as the fallback
+    # when the table cannot be read, and so a relegated club is still filmed.
+    "@laliga",
     "Real Madrid", "Barcelona", "Atletico Madrid", "Athletic Club", "Villarreal",
     "Real Sociedad", "Real Betis", "Sevilla", "Valencia", "Celta Vigo",
     "Rayo Vallecano", "Osasuna", "Mallorca", "Girona", "Getafe", "Alaves",

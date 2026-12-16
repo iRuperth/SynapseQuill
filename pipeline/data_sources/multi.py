@@ -62,6 +62,27 @@ def _words(name: str) -> set:
     return {w for w in re.split(r"[^a-z0-9]+", _fold(name)) if w}
 
 
+# A `video_teams` entry standing for every club in LaLiga this season, read from
+# the league table each day. A list of names goes stale with every promotion:
+# Málaga, Deportivo and Racing Santander came up, and a cup tie of theirs was
+# "round-up only".
+LALIGA_NOW = "@laliga"
+
+
+def _expand(teams: list[str]) -> list[str]:
+    """`teams` with LALIGA_NOW replaced by this season's LaLiga clubs. An
+    unreadable table leaves the rest of the list to decide."""
+    if LALIGA_NOW not in teams:
+        return teams
+    rest = [t for t in teams if t != LALIGA_NOW]
+    try:
+        from .espn import league_teams
+        return rest + league_teams("esp.1")
+    except Exception as e:  # noqa: BLE001
+        print(f"[multi] LaLiga table unreadable ({e}) — filming the clubs listed")
+        return rest
+
+
 def _plays(match: Match, teams: list[str]) -> bool:
     """True when one of `teams` is playing, home or away.
 
@@ -135,7 +156,7 @@ class Leg:
         # the week.
         if (match.round or "") in self.always_rounds:
             return True
-        return _plays(match, self.video_teams)
+        return _plays(match, _expand(self.video_teams))
 
     def tag(self, match: Match) -> Match:
         """Namespace the fixture id so ids from different providers can't clash."""
