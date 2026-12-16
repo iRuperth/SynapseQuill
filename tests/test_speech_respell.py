@@ -38,6 +38,8 @@ RESPELLS = [
     ("penalty", "marcó el penalty", "marcó el penalti"),
     ("show", "vaya show", "vaya chou"),
     ("MVP", "Y nuestro MVP es Raphinha.", "Y nuestro embipí es Raphinha."),
+    ("al minute", "Al 83, cambio en el Barcelona", "Al minuto 83, cambio en el Barcelona"),
+    ("al stoppage time", "llega al 90+3 con vida", "llega al minuto 90+3 con vida"),
 ]
 
 
@@ -67,6 +69,14 @@ def test_an_acronym_is_said_in_english_and_written_as_one():
     assert _subtitle("Y nuestro MVP es Raphinha.") == "Y nuestro MVP es Raphinha."
     cues = _restore_spelling([{"text": w} for w in _spoken("Y nuestro MVP es").split()])
     assert [c["text"] for c in cues] == ["Y", "nuestro", "MVP", "es"]
+
+
+def test_a_minute_after_al_is_said_and_shown_as_al_minuto():
+    """Dora said "Al 83" as "a ochenta y tres". The subtitle shows what is said."""
+    assert _subtitle("Al 83, cambio en el Barcelona.") == "Al minuto 83, cambio en el Barcelona."
+    for text in ("Pone el marcador al 2-0.", "Llegan al 60 % de posesión.",
+                 "Al minuto 7, gol de Jesus.", "Del 83 al final, nada."):
+        assert _spoken(text) == text
 
 
 def test_subtitles_keep_the_spanish_spelling_of_penalti():
