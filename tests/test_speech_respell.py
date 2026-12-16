@@ -38,8 +38,9 @@ RESPELLS = [
     ("penalty", "marcó el penalty", "marcó el penalti"),
     ("show", "vaya show", "vaya chou"),
     ("MVP", "Y nuestro MVP es Raphinha.", "Y nuestro embipí es Raphinha."),
-    ("al minute", "Al 83, cambio en el Barcelona", "Al minuto 83, cambio en el Barcelona"),
-    ("al stoppage time", "llega al 90+3 con vida", "llega al minuto 90+3 con vida"),
+    ("al minute", "Al 83, cambio en el Barcelona", "En el minuto 83, cambio en el Barcelona"),
+    ("al minuto", "Al minuto 7, gol de Jesus", "En el minuto 7, gol de Jesus"),
+    ("al stoppage time", "llega al 90+3 con vida", "llega en el minuto 90+3 con vida"),
 ]
 
 
@@ -71,11 +72,13 @@ def test_an_acronym_is_said_in_english_and_written_as_one():
     assert [c["text"] for c in cues] == ["Y", "nuestro", "MVP", "es"]
 
 
-def test_a_minute_after_al_is_said_and_shown_as_al_minuto():
-    """Dora said "Al 83" as "a ochenta y tres". The subtitle shows what is said."""
-    assert _subtitle("Al 83, cambio en el Barcelona.") == "Al minuto 83, cambio en el Barcelona."
+def test_a_minute_after_al_is_said_and_shown_as_en_el_minuto():
+    """Dora swallowed the "al" of "Al 83" and of "Al minuto 83" alike; "En el
+    minuto 83" she says clearly. The subtitle shows what is said."""
+    assert _subtitle("Al 83, cambio en el Barcelona.") == \
+        "En el minuto 83, cambio en el Barcelona."
     for text in ("Pone el marcador al 2-0.", "Llegan al 60 % de posesión.",
-                 "Al minuto 7, gol de Jesus.", "Del 83 al final, nada."):
+                 "En el minuto 7, gol de Jesus.", "Del 83 al final, nada."):
         assert _spoken(text) == text
 
 

@@ -94,13 +94,20 @@ _ACRONYM_BACK = {said: written for written, said in _ES_ACRONYMS.items()}
 _ACRONYM_BACK_RE = re.compile(rf"\b(?:{'|'.join(_ACRONYM_BACK)})\b", re.IGNORECASE)
 
 
-# A minute straight after "al" — "Al 83, cambio en el Barcelona", the way every
+# A minute after "al" — "Al 83, cambio en el Barcelona", the way every
 # substitution and many narrations put it — came out "a ochenta y tres" from
-# Dora: the "l" melts into the number. Said as a commentator says it, "al minuto
-# 83", it cannot, and the subtitle reads the same, because the cues come from
-# the text the voice was handed. A score ("al 2-0") or a share ("al 60 %") is
-# not a minute and is left alone.
-_AL_MINUTE = re.compile(r"\b([Aa]l) (\d{1,3})\b(?!\s*(?:[-–:]\s*\d|%|por ciento))")
+# Dora, and "Al minuto 83" no better: an unstressed "al" opening a sentence (and
+# each sentence is said on its own) is all but swallowed; a speech recogniser
+# heard "El minuto 83". "En el minuto 83" it says clearly, so that is what the
+# voice is handed, and the subtitle reads the same, because the cues come from
+# the text the voice was given. A score ("al 2-0") or a share ("al 60 %") is not
+# a minute and is left alone.
+_AL_MINUTE = re.compile(
+    r"\b([Aa])l (?:minuto )?(\d{1,3})\b(?!\s*(?:[-–:]\s*\d|%|por ciento))")
+
+
+def _en_el_minuto(m: re.Match) -> str:
+    return f"{'E' if m.group(1) == 'A' else 'e'}n el minuto {m.group(2)}"
 
 
 def _match_case(sample: str, word: str) -> str:
@@ -121,7 +128,7 @@ def _respell_for_speech(text: str, language: str) -> str:
     """
     if not (language or "").lower().startswith("es"):
         return text
-    text = _AL_MINUTE.sub(r"\1 minuto \2", text)
+    text = _AL_MINUTE.sub(_en_el_minuto, text)
     text = _ACRONYM_RE.sub(lambda m: _ES_ACRONYMS[m.group(0)], text)
     return _RESPELL_RE.sub(
         lambda m: _match_case(m.group(0), _ES_RESPELL[m.group(0).lower()]), text)
