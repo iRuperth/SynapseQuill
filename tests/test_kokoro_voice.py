@@ -24,6 +24,16 @@ def test_what_espeak_would_misread_is_handed_over_in_words():
         "Y nuestro embipí es Gabriel Jesus."
 
 
+def test_a_sentence_opening_on_an_r_is_led_in_by_a_pause():
+    """Dora opened every reel saying "esumen": cold on the R, it is lost."""
+    assert vg._for_kokoro("Resumen del duelo entre el Real Zaragoza y el Barcelona.") == \
+        "… Resumen del duelo entre el Real Zaragoza y el Barcelona."
+    assert vg._for_kokoro("¡Remontada del Betis!") == "… ¡Remontada del Betis!"
+    assert vg._for_kokoro("Barcelona ganó con autoridad.") == "Barcelona ganó con autoridad."
+    assert vg._for_kokoro("Entra Fermín López por Raphinha.") == \
+        "Entra Fermín López por Raphinha."
+
+
 class _Kokoro:
     """Stands in for KPipeline: yields (graphemes, phonemes, audio) per chunk,
     half a second of tone per word."""

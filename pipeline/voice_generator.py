@@ -394,10 +394,18 @@ _PLAIN = "loudnorm=I=-16:TP=-1.5:LRA=7"
 def _for_kokoro(text: str) -> str:
     """What Kokoro's phonemiser (espeak) would misread: a score "0-3" is said
     "0 a 3", stoppage time "90+4" "90 más 4", and a word in capitals ("¡GOL!")
-    is lowered, so it is read as a word rather than spelled out."""
+    is lowered, so it is read as a word rather than spelled out.
+
+    And a sentence that opens on an R gets a pause in front of it. Every reel
+    opens "Resumen del…", and Dora, starting cold on that R, was heard saying
+    "esumen" — a speech recogniser heard "Presumen". Led in by "…" the R comes
+    out whole ("Resumen", alone and under the kick-off whistle and impact), for
+    about 0.15 s; sentences opening on other letters were heard the same either
+    way, so they are left as they are."""
     text = re.sub(r"\b(\d+)\s*-\s*(\d+)\b", r"\1 a \2", text)
     text = re.sub(r"\b(\d+)\s*\+\s*(\d+)\b", r"\1 más \2", text)
-    return re.sub(r"\b[A-ZÁÉÍÓÚÜÑ]{2,}\b", lambda m: m.group(0).lower(), text)
+    text = re.sub(r"\b[A-ZÁÉÍÓÚÜÑ]{2,}\b", lambda m: m.group(0).lower(), text)
+    return "… " + text if re.match(r"[¡¿«\"']?[Rr]", text) else text
 
 
 def _short_espeak_data() -> None:
