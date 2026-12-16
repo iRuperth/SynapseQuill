@@ -48,8 +48,8 @@ def test_the_cover_renders():
 def test_the_title_carries_the_shootout_in_its_own_order():
     m = _match()
     assert _finalise_title("Tensión en la Copa, Antequera CF 1-1 Villarreal", m).endswith(
-        "Antequera CF 1-1 Villarreal (4-2 pen.)")
-    assert _finalise_title("Batacazo, Villarreal 1-1 Antequera CF", m).endswith("(2-4 pen.)")
+        "Antequera CF 1-1 Villarreal (4-2 en penaltis)")
+    assert _finalise_title("Batacazo, Villarreal 1-1 Antequera CF", m).endswith("(2-4 en penaltis)")
     told = "El Antequera elimina al Villarreal en los penaltis, Antequera CF 1-1 Villarreal"
     assert _finalise_title(told, m) == told
 

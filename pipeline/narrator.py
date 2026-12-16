@@ -1103,7 +1103,10 @@ def build_tags(match: Match, *, is_short: bool = True) -> list[str]:
     team_tags = [away_tag, home_tag] if ag > hg else [home_tag, away_tag]
 
     lead = "#Shorts" if is_short else "#Highlights"
-    tags = [lead, competitions.tags_for(match.competition)[0]] + team_tags
+    # #Resumen last: the word fans put in front of a match they look for
+    # ("resumen barcelona hoy", "resumen cartagena sevilla"), and after the teams
+    # so it is not the one that takes their place beside the title.
+    tags = [lead, competitions.tags_for(match.competition)[0]] + team_tags + ["#Resumen"]
     # Dedupe preserving order, drop empties.
     seen, out = set(), []
     for t in tags:
@@ -1169,7 +1172,7 @@ def _finalise_title(raw_title: str, match: Match) -> str:
 
 
 def _shootout_suffix(title: str, match: Match) -> str:
-    """' (4-2 pen.)', in the order the title names the two sides, unless the
+    """' (4-2 en penaltis)', in the order the title names the two sides, unless the
     title already speaks of penalties: "Antequera CF 1-1 Villarreal" alone was
     read as a draw, though the Antequera went through 4-2 on penalties."""
     if re.search(r"penal", title, re.IGNORECASE):
@@ -1179,7 +1182,20 @@ def _shootout_suffix(title: str, match: Match) -> str:
     pens = (match.home_pens, match.away_pens)
     if away in low and (home not in low or low.index(away) < low.index(home)):
         pens = pens[::-1]
-    return f" ({pens[0]}-{pens[1]} pen.)"
+    # Spelt out: fans search "sevilla cartagena penaltis", not "pen.".
+    return f" ({pens[0]}-{pens[1]} en penaltis)"
+
+
+def _summary_lead(match: Match) -> str:
+    """'Resumen del CE Europa 1-0 Málaga · Copa del Rey.' — first in the
+    description, where search reads it: "resumen" plus the two clubs is what fans
+    type ("resumen cartagena sevilla"), and YouTube ranks on the title and the
+    description far more than on hashtags."""
+    line = f"Resumen del {_scoreline_es(match.scoreline)}"
+    if match.went_to_penalties:
+        line += f" ({match.home_pens}-{match.away_pens} en penaltis)"
+    comp = competitions.name_es(match.competition)
+    return f"{line} · {comp}." if comp else f"{line}."
 
 
 def youtube_metadata(match: Match, *, language: str = "es", provider: str | None = None,
@@ -1230,6 +1246,7 @@ def youtube_metadata(match: Match, *, language: str = "es", provider: str | None
     data = json_object(raw)
     return {
         "title": _finalise_title(data.get("title", ""), match),
-        "description": data.get("description") or _scoreline_es(match.scoreline),
+        "description": " ".join(x for x in (_summary_lead(match),
+                                            (data.get("description") or "").strip()) if x),
         "tags": build_tags(match, is_short=is_short),
     }

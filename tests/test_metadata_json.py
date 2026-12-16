@@ -62,7 +62,7 @@ def test_youtube_metadata_survives_a_list_shaped_reply(monkeypatch):
     monkeypatch.setattr(narrator, "call_llm", lambda *a, **k: f"[{_ANSWER}]")
     meta = narrator.youtube_metadata(_match())
     assert "Getafe 3-1 Sevilla" in meta["title"]
-    assert meta["description"] == "Ganó el Getafe."
+    assert meta["description"] == "Resumen del Getafe 3-1 Sevilla. Ganó el Getafe."
 
 
 def test_youtube_metadata_without_an_object_falls_back_to_the_match(monkeypatch):
