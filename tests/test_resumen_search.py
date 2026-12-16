@@ -31,3 +31,13 @@ def test_a_shootout_is_spelt_out():
                home_pens=0, away_pens=2)
     assert narrator._summary_lead(m).startswith(
         "Resumen del FC Cartagena 1-1 Sevilla (0-2 en penaltis)")
+
+
+def test_the_call_to_action_says_subscribe(monkeypatch):
+    """On YouTube the button says "Suscribirse"; "follow" is another platform's word."""
+    asked = {}
+    monkeypatch.setattr(narrator, "call_llm",
+                        lambda messages, **k: asked.setdefault("m", messages) and "ok")
+    narrator.narrate(_match())
+    system = asked["m"][0]["content"]
+    assert "suscríbete" in system and "síguenos" not in system

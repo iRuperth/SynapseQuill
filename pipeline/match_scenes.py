@@ -1293,7 +1293,8 @@ class ReelRenderer:
             frame.paste(logo, ((self.W - logo.width) // 2, self.Y(_LOGO_TOP)), logo)
         if sc.kind == "outro":
             lt = t - sc.start
-            pill = _pill_sprite("SÍGUENOS", "cond", 58, WHITE, (*FOLLOW_RED, 255),
+            # The word on YouTube's own button: "follow" is another platform's.
+            pill = _pill_sprite("SUSCRÍBETE", "cond", 58, WHITE, (*FOLLOW_RED, 255),
                                 pad_x=34, pad_y=14, icon="bell")
             pop = _back(_p(lt, 0.7, 0.4))
             beat = 1.0 + 0.045 * max(0.0, math.sin((lt - 1.1) * 5.0)) if lt > 1.1 else 1.0
