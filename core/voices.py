@@ -2,7 +2,7 @@
 voices.py — named voice presets for the narrator.
 
 Broadcaster voices the frontend can offer. Each preset bundles a TTS `provider`
-plus a voice id and prosody. Two providers are supported:
+plus a voice id and prosody. Three providers are supported:
 
   edge        Edge-TTS (Microsoft) — FREE, no key, rate/pitch drive the energy
               (no emotional styles), with an extra boost on goal shouts (see
@@ -13,6 +13,10 @@ plus a voice id and prosody. Two providers are supported:
               read from an env var (see ELEVEN_VOICE_* in .env). Library voices
               (e.g. a custom "Theo") require a PAID ElevenLabs plan; premade
               voices (Adam, Bill) work on the free tier.
+  kokoro      Kokoro-82M, run on this machine — FREE, no key, and no service
+              that can refuse: Edge's outages cannot touch it. One Spanish
+              woman's voice, Dora (ef_dora); `style: deportivo` adds the
+              commentator treatment (see voice_generator._SPORTY).
 
 A preset with no `provider` key defaults to edge. ElevenLabs presets ignore
 rate/pitch (ElevenLabs has no SSML prosody knobs) but keep them as no-ops.
@@ -54,6 +58,20 @@ VOICES = {
         "voice": "es-ES-ElviraNeural",
         # Raised prosody for an energetic play-by-play feel.
         "rate": "+16%", "pitch": "+10Hz", "language": "es",
+    },
+    # --- Kokoro (local) ------------------------------------------------------
+    # The channel's fixed voice since 16 December 2026. `es_dora` is the one in
+    # the "deportiva" sample: the channel's pace, plus the commentator treatment;
+    # `es_dora_normal` is Dora at her own pace, untouched.
+    "es_dora": {
+        "label": "Dora · Español (Kokoro, local) — deportiva",
+        "provider": "kokoro", "voice": "ef_dora", "style": "deportivo",
+        "rate": "+16%", "pitch": "+0Hz", "language": "es",
+    },
+    "es_dora_normal": {
+        "label": "Dora · Español (Kokoro, local)",
+        "provider": "kokoro", "voice": "ef_dora",
+        "rate": "+0%", "pitch": "+0Hz", "language": "es",
     },
     "en_male": {
         "label": "Hombre · Inglés (announcer)",

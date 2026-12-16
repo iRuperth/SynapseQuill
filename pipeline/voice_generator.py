@@ -7,6 +7,9 @@ TTS_PROVIDER:
                 one pass.
     elevenlabs  ElevenLabs — higher quality, needs ELEVEN_LABS* keys in .env;
                 uses the with-timestamps endpoint to recover word subtitle cues.
+    kokoro      Kokoro-82M, run on this machine — FREE, no key, no service to
+                refuse; sentence-level subtitles. The channel's voice since 16
+                December 2026: Dora (ef_dora), see _kokoro.
     gtts        gTTS (Google Translate) — FREE, no key; flatter voice, sentence-
                 level subtitles. Also the automatic fallback behind every other
                 provider (see synthesize).
@@ -354,6 +357,98 @@ def _elevenlabs(text: str, voice_id: str, audio_path: Path,
     return cues
 
 
+# Kokoro (hexgrad/Kokoro-82M, Apache-2.0) runs on this Mac: no service to refuse,
+# no key, no quota. Its Spanish woman's voice, Dora (ef_dora), became the
+# channel's fixed voice on 16 December 2026, the evening Edge refused again and
+# again. The model takes seconds to load and the scheduler runs for days, so it
+# is loaded once, on first use, and kept.
+_KOKORO: dict = {}
+
+# The commentator treatment of the "deportivo" style, as in the sample the
+# channel's owner chose: low rumble cut, a little less boom, more presence where
+# speech cuts through the music, and a compressor that keeps every word up front.
+_SPORTY = ("highpass=f=90,equalizer=f=220:width_type=o:width=1.2:g=-2,"
+           "equalizer=f=3200:width_type=o:width=1.5:g=4,"
+           "acompressor=threshold=-20dB:ratio=3.5:attack=5:release=60:makeup=3,"
+           "loudnorm=I=-16:TP=-1.5:LRA=7")
+_PLAIN = "loudnorm=I=-16:TP=-1.5:LRA=7"
+
+
+def _for_kokoro(text: str) -> str:
+    """What Kokoro's phonemiser (espeak) would misread: a score "0-3" is said
+    "0 a 3", stoppage time "90+4" "90 más 4", and a word in capitals ("¡GOL!")
+    is lowered, so it is read as a word rather than spelled out."""
+    text = re.sub(r"\b(\d+)\s*-\s*(\d+)\b", r"\1 a \2", text)
+    text = re.sub(r"\b(\d+)\s*\+\s*(\d+)\b", r"\1 más \2", text)
+    return re.sub(r"\b[A-ZÁÉÍÓÚÜÑ]{2,}\b", lambda m: m.group(0).lower(), text)
+
+
+def _short_espeak_data() -> None:
+    """Give espeak a copy of its data under a short path when the real one is long.
+
+    espeak-ng keeps its data path in a 160-byte buffer: handed a longer one it
+    silently falls back to the path it was built with — a CI runner's, absent
+    here — and dies on "phontab: No such file or directory". The checkout's own
+    venv (102 bytes) is fine; a worktree under the scratchpad was not. A link
+    does not do: phonemizer resolves the path before handing it over. So a copy
+    (19 MB), made once.
+    """
+    import shutil
+    import tempfile
+
+    import espeakng_loader
+    from misaki import espeak  # noqa: F401 — sets the path this then replaces
+    from phonemizer.backend.espeak.wrapper import EspeakWrapper
+
+    data = espeakng_loader.get_data_path()
+    if len(data) < 120:
+        return
+    short = Path(tempfile.gettempdir()) / "f88-espeak-ng-data"
+    if not (short / "phontab").exists():
+        shutil.copytree(data, short, dirs_exist_ok=True)
+    EspeakWrapper.set_data_path(str(short))
+
+
+def _kokoro(text: str, voice: str, rate: str, audio_path: Path,
+            style: str = "") -> list[dict]:
+    """Kokoro on this machine. Like gTTS it gives no word timings in Spanish, so
+    each sentence is said on its own and its cue is where its audio sits in the
+    joined track; `style` "deportivo" adds the commentator treatment."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+    import soundfile as sf
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    if "pipeline" not in _KOKORO:
+        from kokoro import KPipeline
+        _short_espeak_data()
+        _KOKORO["pipeline"] = KPipeline(lang_code="e", repo_id="hexgrad/Kokoro-82M")
+    say = _KOKORO["pipeline"]
+    speed = _rate_to_tempo(rate)
+    sentences = [s for s in re.split(r"(?<=[.!?…])\s+", text.strip()) if re.search(r"\w", s)]
+    gap = np.zeros(int(24000 * 0.08), dtype=np.float32)
+    parts, cues, t = [], [], 0.0
+    for sentence in sentences:
+        audio = np.concatenate([np.asarray(a, dtype=np.float32) for _, _, a in
+                                say(_for_kokoro(sentence), voice=voice, speed=speed)])
+        secs = len(audio) / 24000
+        cues.append({"start": t, "end": t + secs, "text": sentence,
+                     "granularity": "SentenceBoundary"})
+        parts += [audio, gap]
+        t += secs + len(gap) / 24000
+    if not parts:
+        raise RuntimeError("Kokoro was handed nothing to say")
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "kokoro.wav"
+        sf.write(str(wav), np.concatenate(parts), 24000)
+        subprocess.run([get_ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(wav),
+                        "-af", _SPORTY if style == "deportivo" else _PLAIN,
+                        "-ar", "44100", "-b:a", "192k", str(audio_path)], check=True)
+    return cues
+
+
 def _speak(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
            audio_path: Path) -> list[dict]:
     """Synthesise `text` to `audio_path` on one engine and return its cues."""
@@ -371,6 +466,9 @@ def _speak(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
         # apply; the emotion comes from the voice itself.
         model = getattr(cfg, "TTS_MODEL", "eleven_multilingual_v2")
         return _elevenlabs(spoken, cfg.TTS_VOICE, audio_path, model=model)
+    if engine == "kokoro":
+        return _kokoro(spoken, cfg.TTS_VOICE, rate, audio_path,
+                       style=getattr(cfg, "TTS_STYLE", ""))
     if engine == "gtts":
         return _gtts(spoken, cfg.LANGUAGE, audio_path, voice=cfg.TTS_VOICE,
                      rate=rate)
@@ -387,6 +485,8 @@ def _speak(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
 # minutes of it first. Against an outage (the 403s of October) it only delays
 # each video by as much.
 _RETRY_WAITS = (10, 30, 90)
+# An engine on this machine has nobody to wait for: what failed fails again.
+_LOCAL_ENGINES = {"kokoro"}
 
 
 def _speak_patiently(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
@@ -462,9 +562,10 @@ def synthesize(cfg: BrandProfile, text: str, name: str = "narration") -> tuple[P
     for i, engine in enumerate(chain):
         try:
             # Every engine but the last is waited for (see _RETRY_WAITS); the
-            # last has nothing behind it to wait for.
+            # last has nothing behind it to wait for, and a local one nobody.
+            waited = i < len(chain) - 1 and engine not in _LOCAL_ENGINES
             cues = _speak_patiently(cfg, engine, text, rate, pitch, audio_path,
-                                    _RETRY_WAITS if i < len(chain) - 1 else ())
+                                    _RETRY_WAITS if waited else ())
             break
         except Exception as e:  # noqa: BLE001
             if i == len(chain) - 1:

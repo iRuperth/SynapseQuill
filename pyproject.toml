@@ -50,6 +50,8 @@ dependencies = [
     "yfinance>=0.2.40",
     # --- Scheduler ---
     "apscheduler>=3.10.4",
+    "kokoro>=0.9.4",
+    "soundfile>=0.14.0",
 ]
 
 [dependency-groups]

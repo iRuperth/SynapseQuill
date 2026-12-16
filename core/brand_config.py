@@ -154,6 +154,8 @@ class BrandProfile:
         self.TTS_VOICE = voice.get("voice") or vp["voice"]
         self.TTS_RATE = voice.get("rate") or vp["rate"]
         self.TTS_PITCH = voice.get("pitch") or vp.get("pitch", "+0Hz")
+        # Kokoro only: "deportivo" gives the voice the commentator treatment.
+        self.TTS_STYLE = voice.get("style") or vp.get("style", "")
         self.TTS_MODEL = voice.get("model") or vp.get("model", "eleven_multilingual_v2")
 
         # --- Visual media ---
