@@ -18,6 +18,7 @@ Returns (audio_path, subtitles) where subtitles is a list of
 
 import asyncio
 import re
+import time
 from pathlib import Path
 
 from core.brand_config import BrandProfile
@@ -363,6 +364,29 @@ def _speak(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
     return _edge(spoken, cfg.TTS_VOICE, rate, audio_path, pitch=pitch)
 
 
+# How long to wait before asking the configured voice again, each time it fails.
+# Edge is a free service that now and then answers nothing for a while: on 16
+# December 2026, around 21:00, it said "No audio was received" for Girona 0-3
+# Alavés and then for Reus FC Reddis 1-2 Real Sociedad, and both reels went out in
+# the fallback voice — while the very same scripts went through minutes later. A
+# blip must not cost a video its voice, so the fallback waits out about two
+# minutes of it first. Against an outage (the 403s of October) it only delays
+# each video by as much.
+_RETRY_WAITS = (10, 30, 90)
+
+
+def _speak_patiently(cfg: BrandProfile, engine: str, text: str, rate: str, pitch: str,
+                     audio_path: Path, waits: tuple = ()) -> list[dict]:
+    """_speak, asked again after each of `waits` seconds while it fails."""
+    for wait in waits:
+        try:
+            return _speak(cfg, engine, text, rate, pitch, audio_path)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Voice] {engine} failed ({str(e)[:160]}) — asking again in {wait}s")
+            time.sleep(wait)
+    return _speak(cfg, engine, text, rate, pitch, audio_path)
+
+
 def _alert_fallback(cfg: BrandProfile, failed: str, fallback: str) -> None:
     """Tell a human, at most once a day, that videos are going out in the
     fallback voice.
@@ -374,7 +398,6 @@ def _alert_fallback(cfg: BrandProfile, failed: str, fallback: str) -> None:
     """
     import json
     import subprocess
-    import time
 
     message = (f"La voz configurada ({failed}) está fallando: los vídeos salen "
                f"con la voz de reserva ({fallback}).")
@@ -424,7 +447,10 @@ def synthesize(cfg: BrandProfile, text: str, name: str = "narration") -> tuple[P
         chain.append("gtts")
     for i, engine in enumerate(chain):
         try:
-            cues = _speak(cfg, engine, text, rate, pitch, audio_path)
+            # Every engine but the last is waited for (see _RETRY_WAITS); the
+            # last has nothing behind it to wait for.
+            cues = _speak_patiently(cfg, engine, text, rate, pitch, audio_path,
+                                    _RETRY_WAITS if i < len(chain) - 1 else ())
             break
         except Exception as e:  # noqa: BLE001
             if i == len(chain) - 1:

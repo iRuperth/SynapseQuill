@@ -31,6 +31,7 @@ def _cfg(tmp_path, provider="edge"):
 
 def _engines(monkeypatch, fail: set):
     calls = []
+    monkeypatch.setattr(vg.time, "sleep", lambda s: calls.append(f"wait {s}"))
 
     def _make(name):
         def _engine(*args, **kwargs):
@@ -55,8 +56,25 @@ def test_edge_answers_and_gtts_is_never_asked(tmp_path, monkeypatch):
 def test_edge_refuses_and_gtts_takes_the_video(tmp_path, monkeypatch):
     calls = _engines(monkeypatch, fail={"edge"})
     _, subs = vg.synthesize(_cfg(tmp_path), "Hola.")
-    assert calls == ["edge", "gtts"]
+    assert calls == ["edge", "wait 10", "edge", "wait 30", "edge", "wait 90", "edge", "gtts"]
     assert subs, "the fallback must still give the video its subtitles"
+
+
+def test_a_blip_is_waited_out_and_edge_keeps_the_video(tmp_path, monkeypatch):
+    """Girona 0-3 Alavés and Reus FC Reddis 1-2 Real Sociedad went out in gTTS's
+    voice when Edge answered nothing for a few minutes: it is asked again."""
+    calls = _engines(monkeypatch, fail=set())
+    answers = iter([RuntimeError("No audio was received"), None])
+
+    def _edge(*a, **k):
+        calls.append("edge")
+        error = next(answers)
+        if error:
+            raise error
+        return [dict(c) for c in _CUES]
+    monkeypatch.setattr(vg, "_edge", _edge)
+    vg.synthesize(_cfg(tmp_path), "Hola.")
+    assert calls == ["edge", "wait 10", "edge"]
 
 
 def test_edge_is_asked_again_on_the_next_call(tmp_path, monkeypatch):
@@ -65,7 +83,7 @@ def test_edge_is_asked_again_on_the_next_call(tmp_path, monkeypatch):
     vg.synthesize(_cfg(tmp_path), "Hola.")
     monkeypatch.setattr(vg, "_edge", lambda *a, **k: calls.append("edge") or _CUES)
     vg.synthesize(_cfg(tmp_path), "Hola.")
-    assert calls == ["edge", "gtts", "edge"]
+    assert calls == ["edge", "wait 10", "edge", "wait 30", "edge", "wait 90", "edge", "gtts", "edge"]
 
 
 def test_every_voice_down_still_raises(tmp_path, monkeypatch):
@@ -73,13 +91,14 @@ def test_every_voice_down_still_raises(tmp_path, monkeypatch):
     calls = _engines(monkeypatch, fail={"edge", "gtts"})
     with pytest.raises(RuntimeError, match="gtts"):
         vg.synthesize(_cfg(tmp_path), "Hola.")
-    assert calls == ["edge", "gtts"]
+    assert calls == ["edge", "wait 10", "edge", "wait 30", "edge", "wait 90", "edge", "gtts"]
 
 
 def test_elevenlabs_falls_back_to_gtts_too(tmp_path, monkeypatch):
     calls = _engines(monkeypatch, fail={"elevenlabs"})
     vg.synthesize(_cfg(tmp_path, provider="elevenlabs"), "Hola.")
-    assert calls == ["elevenlabs", "gtts"]
+    assert calls == ["elevenlabs", "wait 10", "elevenlabs", "wait 30", "elevenlabs",
+                     "wait 90", "elevenlabs", "gtts"]
 
 
 def test_gtts_configured_is_not_tried_twice(tmp_path, monkeypatch):
