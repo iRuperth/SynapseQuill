@@ -37,6 +37,7 @@ RESPELLS = [
     ("hat-trick", "firmó un hat-trick", "firmó un jat-trik"),
     ("penalty", "marcó el penalty", "marcó el penalti"),
     ("show", "vaya show", "vaya chou"),
+    ("MVP", "Y nuestro MVP es Raphinha.", "Y nuestro embipí es Raphinha."),
 ]
 
 
@@ -57,6 +58,15 @@ def test_capitalisation_survives():
 def test_subtitles_show_the_real_words():
     assert _subtitle("Vive la Champions League y deja tu like.") == \
         "Vive la Champions League y deja tu like."
+
+
+def test_an_acronym_is_said_in_english_and_written_as_one():
+    """"MVP" came out "eme uve pe". The voice gets one lower-case word, which no
+    engine spells out, and the subtitles — sentence or word by word — get the
+    acronym back."""
+    assert _subtitle("Y nuestro MVP es Raphinha.") == "Y nuestro MVP es Raphinha."
+    cues = _restore_spelling([{"text": w} for w in _spoken("Y nuestro MVP es").split()])
+    assert [c["text"] for c in cues] == ["Y", "nuestro", "MVP", "es"]
 
 
 def test_subtitles_keep_the_spanish_spelling_of_penalti():

@@ -79,6 +79,18 @@ _RESTORE_ALT = "|".join(re.escape(k) for k in
 _RESTORE_RE = re.compile(rf"\b(?:{_RESTORE_ALT})\b", re.IGNORECASE)
 
 
+# Acronyms said the English way. A Spanish voice spells an acronym out with the
+# Spanish names of its letters, so "nuestro MVP" came out "eme uve pe" — from
+# Edge's Álvaro and from every voice tried as his stand-in — where a Spanish
+# commentator says "em-bi-pí". Handed over as ONE lower-case word: capitals would
+# be spelled out again (the words above keep theirs, see _match_case), and three
+# words would leave three subtitle cues that no restore folds back into one.
+_ES_ACRONYMS = {"MVP": "embipí"}
+_ACRONYM_RE = re.compile(rf"\b(?:{'|'.join(_ES_ACRONYMS)})\b")
+_ACRONYM_BACK = {said: written for written, said in _ES_ACRONYMS.items()}
+_ACRONYM_BACK_RE = re.compile(rf"\b(?:{'|'.join(_ACRONYM_BACK)})\b", re.IGNORECASE)
+
+
 def _match_case(sample: str, word: str) -> str:
     """Give `word` the capitalisation `sample` was written with, so a shouted
     '¡Dale LIKE!' stays shouted and 'Champions League' keeps its capital."""
@@ -97,6 +109,7 @@ def _respell_for_speech(text: str, language: str) -> str:
     """
     if not (language or "").lower().startswith("es"):
         return text
+    text = _ACRONYM_RE.sub(lambda m: _ES_ACRONYMS[m.group(0)], text)
     return _RESPELL_RE.sub(
         lambda m: _match_case(m.group(0), _ES_RESPELL[m.group(0).lower()]), text)
 
@@ -138,9 +151,10 @@ def _restore_spelling(cues: list[dict]) -> list[dict]:
     without this the burned-in subtitles would read "deja tu laik".
     """
     for c in cues:
-        c["text"] = _RESTORE_RE.sub(
+        text = _RESTORE_RE.sub(
             lambda m: _match_case(m.group(0), _RESTORE[m.group(0).lower()]),
             c.get("text", ""))
+        c["text"] = _ACRONYM_BACK_RE.sub(lambda m: _ACRONYM_BACK[m.group(0).lower()], text)
     return cues
 
 
