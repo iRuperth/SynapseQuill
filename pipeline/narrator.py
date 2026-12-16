@@ -232,9 +232,11 @@ def _wood_line(w) -> str:
     """A shot off the woodwork, as a fact with a scene of its own."""
     part = {"bar": "THE BAR", "left post": "THE LEFT POST", "right post": "THE RIGHT POST"
             }.get(w.part, "THE POST")
-    return (f"minute {w.minute}: SHOT OFF {part} by {w.player} of {w.team} — how it happened "
-            f"(a FACT; tell it in one short sentence that says 'larguero' or 'palo'): "
-            f"{w.description}")
+    # The exact word, not a choice: offered "'larguero' or 'palo'", the model
+    # put CE Europa's shot off the right post on the bar.
+    said = "el larguero" if w.part == "bar" else "el palo"
+    return (f"minute {w.minute}: SHOT OFF {part} by {w.player} of {w.team} — tell it in one "
+            f"short sentence saying it hit {said} — how it happened (a FACT): {w.description}")
 
 
 def _kicks_line(match: Match) -> str:

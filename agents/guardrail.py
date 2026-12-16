@@ -1071,6 +1071,33 @@ def _origin_issues(match: Match, text: str) -> list[str]:
     return issues
 
 
+_BAR_SAID = re.compile(r"\blarguero|\btravesano|\bcruceta")
+_POST_SAID = re.compile(r"\bpalo\b|\bposte\b")
+
+
+def _woodwork_issues(match: Match, text: str) -> list[str]:
+    """A shot off the post told as off the bar, or the other way round: CE Europa
+    1-0 Málaga had Adrià Padillo's shot off the right post "golpea el larguero",
+    while the scene drawn from the data said "¡AL PALO!". Read in the sentence
+    that names the player and says one of them."""
+    folded = _fold(text)
+    ends = [m.start() for m in _SENT_END.finditer(folded)]
+    issues = []
+    for w in match.woodwork:
+        bar = w.part == "bar"
+        for s, e in _name_windows(w.player, folded):
+            lo = max([i + 1 for i in ends if i < s], default=0)
+            hi = min([i for i in ends if i >= e], default=len(folded))
+            sentence = folded[lo:hi]
+            if (_POST_SAID if bar else _BAR_SAID).search(sentence) and \
+                    not (_BAR_SAID if bar else _POST_SAID).search(sentence):
+                issues.append(f"{w.player}'s {w.minute}' shot hit the "
+                              f"{'bar (larguero)' if bar else 'post (palo)'}, not the "
+                              f"{'post' if bar else 'bar'}")
+                break
+    return issues
+
+
 _VAR_SAID = re.compile(r"\bvar\b|\bmonitor\b")
 
 
@@ -1327,6 +1354,7 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     # A narration, not a title and description: what it may not add to the facts.
     if not summary:
         issues += _origin_issues(match, norm)
+        issues += _woodwork_issues(match, norm)
         issues += _var_issues(match, norm)
         issues += _relative_minute_issues(match, norm)
         issues += _anticipation_issues(match, norm)

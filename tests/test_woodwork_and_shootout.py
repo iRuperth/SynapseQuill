@@ -121,3 +121,19 @@ def test_the_narrator_is_given_them_and_the_check_accepts_their_names():
     told = " ".join(TOLD[1:6]) + (" En la tanda marcan Giorgi Kochorashvili y Lucas Stassin. "
                                   "Y termina 1 a 1.")
     assert not any("never mentions" in i for i in facts_check(m, told)["issues"])
+
+
+def test_a_shot_off_the_post_is_not_told_as_off_the_bar():
+    """CE Europa 1-0 Málaga: Adrià Padillo's shot off the right post went out as
+    "golpea el larguero", over a scene saying "¡AL PALO!"."""
+    m = Match(9, "FT", "CE Europa", "Málaga", 1, 0, woodwork=[Woodwork(
+        "Adrià Padillo", "CE Europa", "74", "right post",
+        "Adrià Padillo (CE Europa) hits the right post with a right footed shot from the "
+        "right side of the box.")], goals=[Goal("Khalid Noureddine", "CE Europa", "81",
+                                                "Normal Goal")])
+    wrong = ("Al minuto 74 Adrià Padillo golpea el larguero con un disparo de derecha. "
+             "Al 81, Khalid Noureddine marca de cabeza, ¡GOOOL! Y termina 1-0.")
+    assert any("post (palo)" in i for i in facts_check(m, wrong)["issues"])
+    right = wrong.replace("golpea el larguero", "estrella el balón en el palo")
+    assert not any("palo" in i or "larguero" in i for i in facts_check(m, right)["issues"])
+    assert "saying it hit el palo" in narrator._facts_block(m)
