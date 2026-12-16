@@ -222,16 +222,18 @@ def run_match(profile_id: str, match: Match, *,
             on_step("voice", "Synthesising narration voice + subtitles")
             from .change_speech import with_changes
             from .lineup_speech import with_elevens
+            from .mvp import mvp_of, with_mvp
             from .narrator import _hides_venue
             from .opening_speech import with_opening
             from .voice_generator import synthesize
-            # The opening line, the elevens and the substitutions are read out from
-            # the data, in Spanish. They join the script only here: what is checked,
-            # re-checked before an upload and stored is the narration the model
-            # wrote.
+            # The opening line, the elevens, the substitutions and the MVP are read
+            # out from the data, in Spanish. They join the script only here: what
+            # is checked, re-checked before an upload and stored is the narration
+            # the model wrote.
             read = {"opening": cfg.LANGUAGE == "es",
                     "elevens": fmt.vertical and cfg.LANGUAGE == "es",
-                    "changes": fmt.vertical and cfg.LANGUAGE == "es"}
+                    "changes": fmt.vertical and cfg.LANGUAGE == "es",
+                    "mvp": fmt.vertical and cfg.LANGUAGE == "es"}
 
             def _spoken(text: str) -> str:
                 if read["opening"]:
@@ -240,6 +242,8 @@ def run_match(profile_id: str, match: Match, *,
                     text = with_elevens(text, match)
                 if read["changes"]:
                     text = with_changes(text, match)
+                if read["mvp"]:
+                    text = with_mvp(text, match)
                 return text
 
             spoken = _spoken(narration)
@@ -275,11 +279,14 @@ def run_match(profile_id: str, match: Match, *,
                     secs = _audio_seconds(audio_path)
 
             # First to go: the changes, which stay on screen as cards and cost no
-            # LLM call. Then the script is squeezed, below. The elevens are always
+            # LLM call; then the MVP's sentence, whose band stays on the final
+            # card. Then the script is squeezed, below. The elevens are always
             # read out: FC Cartagena 1-1 Sevilla went out without them, dropped at
             # 217 s in front of a 142-second script.
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["changes"]:
                 _unread("changes", "the changes")
+            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["mvp"]:
+                _unread("mvp", "the MVP")
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel":
                 on_step("duration", f"Voiceover is {secs:.0f}s — trimming to fit "
                                     f"under 2:59")
@@ -333,6 +340,9 @@ def run_match(profile_id: str, match: Match, *,
                 secs = _audio_seconds(audio_path)
             result["elevens_read_out"] = read["elevens"] and with_elevens(narration, match) != narration
             result["changes_read_out"] = read["changes"] and bool(match.subs)
+            mvp = mvp_of(match)
+            result["mvp"] = mvp.player if mvp else None
+            result["mvp_read_out"] = read["mvp"] and mvp is not None
             result["audio_seconds"] = round(secs, 1)
             if fmt.key == "reel" and secs > _REEL_MAX_AUDIO_SECS:
                 # Should be unreachable in practice; logged so it never passes

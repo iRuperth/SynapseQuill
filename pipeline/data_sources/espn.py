@@ -352,6 +352,7 @@ class EspnSource(FootballDataSource):
         )
         match.goals, match.cards = self._events(data)
         match.stats = _team_stats(data)
+        match.player_stats = _player_stats(data)
         match.missed_pens = _missed_penalties(data)
         match.woodwork = _woodwork(data, match.home, match.away)
         match.shootout = _shootout(data, match.home, match.away) if match.went_to_penalties else []
@@ -421,6 +422,35 @@ def _team_stats(summary: dict) -> dict:
             except ValueError:
                 continue
         if vals:
+            out[name] = vals
+    return out
+
+
+# ESPN roster stat name -> our key: the numbers the man of the match is picked by
+# (see pipeline/mvp.py). Goals are not here — they are counted from the goal
+# events, the same ones the reel shows — and ESPN files saves for keepers only.
+_PLAYER_KEYS = {"goalAssists": "assists", "shotsOnTarget": "shots_on",
+                "saves": "saves", "goalsConceded": "conceded"}
+
+
+def _player_stats(summary: dict) -> dict:
+    """{player: {"team", "assists", "shots_on", "conceded", and "saves" for a
+    keeper}} for everyone who played, from the summary's rosters."""
+    out: dict = {}
+    for side in summary.get("rosters") or []:
+        team = (side.get("team") or {}).get("displayName", "")
+        for entry in side.get("roster") or []:
+            name = (entry.get("athlete") or {}).get("displayName", "")
+            if not name or not (entry.get("starter") or entry.get("subbedIn")):
+                continue
+            vals: dict = {"team": team}
+            for s in entry.get("stats") or []:
+                key = _PLAYER_KEYS.get(s.get("name", ""))
+                try:
+                    vals[key] = int(float(s.get("value")))
+                except (TypeError, ValueError):
+                    continue
+            vals.pop(None, None)
             out[name] = vals
     return out
 

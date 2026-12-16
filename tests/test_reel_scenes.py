@@ -47,7 +47,8 @@ def test_twelve_scorers_all_get_a_line(monkeypatch):
     real = ms._pill_sprite
     monkeypatch.setattr(ms, "_pill_sprite",
                         lambda text, *a, **k: drawn.append(text) or real(text, *a, **k))
-    r._final(ms.Image.new("RGBA", (540, 960)), 5.0)
+    final = next(sc for sc in r.scenes if sc.kind == "final")
+    r._final(ms.Image.new("RGBA", (540, 960)), final, 5.0)
     assert sum(t.startswith("Scorer") for t in drawn) == 12
     assert not any("más" in t for t in drawn)
 

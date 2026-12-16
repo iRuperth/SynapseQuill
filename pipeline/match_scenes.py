@@ -41,6 +41,7 @@ from .animated_graphics import _team_abbr
 from .formations import shapes_of, spots
 from .lineups import Change, formation_label, keeper_of, sides_known
 from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
+from .mvp import mvp_of, why_shown
 from .scene_timeline import Scene, events_in_order, minute_num
 from .scoreline import credited_side, running_scores, side_of
 
@@ -69,6 +70,8 @@ _LOGO_TOP, _LOGO_W = 0.050, 0.28
 _BUG_TOP, _BUG_H = 0.110, 0.044
 _HEAD_Y, _NAME_Y, _TEAM_Y = 0.205, 0.262, 0.296
 _PANEL_TOP, _PANEL_BOTTOM = 0.318, 0.603
+# The MVP's band at the foot of the final card, under the statistics.
+_MVP_H = 0.071
 # A goal's panel runs closer to the captions (their glyphs start near 0.645):
 # every pixel of it goes to the pitch, the part people look at.
 _GOAL_PANEL_BOTTOM = 0.628
@@ -229,7 +232,7 @@ def _pill_sprite(text: str, kind: str, size: int, fg, bg, outline=None,
 
 
 def _draw_icon(d: ImageDraw.ImageDraw, icon: str, x: float, y: float, s: float) -> None:
-    """Drawn icons (no emoji font needed): ball, yellow/red card, bell."""
+    """Drawn icons (no emoji font needed): ball, yellow/red card, bell, star."""
     if icon == "ball":
         r = s / 2
         cx, cy = x + r, y + r
@@ -249,6 +252,11 @@ def _draw_icon(d: ImageDraw.ImageDraw, icon: str, x: float, y: float, s: float) 
         d.polygon([(x + s * .02, y + s * .82), (x + s * .98, y + s * .82),
                    (x + s * .88, y + s * .66), (x + s * .12, y + s * .66)], fill=WHITE)
         d.ellipse([cx - s * .11, y + s * .84, cx + s * .11, y + s * 1.04], fill=WHITE)
+    elif icon == "star":
+        cx, cy, r = x + s / 2, y + s * 0.53, s / 2
+        d.polygon([(cx + (r if k % 2 == 0 else r * 0.42) * math.sin(math.pi * k / 5),
+                    cy - (r if k % 2 == 0 else r * 0.42) * math.cos(math.pi * k / 5))
+                   for k in range(10)], fill=INK)
 
 
 @lru_cache(maxsize=64)
@@ -1066,6 +1074,8 @@ class ReelRenderer:
         self.home_acc, self.away_acc = side_accents(match)
         self.events = events_in_order(match)
         self.scores = running_scores(match, self.events)
+        self.mvp = mvp_of(match)
+        self._mvp_band: Image.Image | None = None
         self._load_backdrop(backdrop)
         self._load_logo()
         yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
@@ -1324,6 +1334,8 @@ class ReelRenderer:
             return max([1.6, *(t - sc.start + _XI_LIGHT + 0.1 for t in called)])
         if sc.kind == "sub":
             return 0.8 + 0.12 * len(sc.event.subs)
+        if sc.kind == "final" and self.mvp is not None:
+            return max(2.6, self._mvp_in(sc) + 0.6)
         return {"hook": 1.4, "card": 0.9, "final": 2.6, "outro": 1.6}.get(sc.kind, 1.0)
 
     def _draw(self, sc: Scene, lt: float) -> Image.Image:
@@ -1345,7 +1357,7 @@ class ReelRenderer:
         elif sc.kind == "shootout":
             self._shootout(img, sc, lt)
         elif sc.kind == "final":
-            self._final(img, lt)
+            self._final(img, sc, lt)
         else:
             self._outro(img, lt)
         return img
@@ -2137,7 +2149,7 @@ class ReelRenderer:
             _blit(img, _text_sprite(name.upper(), "cond", fsize, WHITE if k.scored else MUTED),
                   left + 2 * r + 18 + (1 - p) * 30, y, alpha=p, anchor="l")
 
-    def _final(self, img: Image.Image, lt: float) -> None:
+    def _final(self, img: Image.Image, sc: Scene, lt: float) -> None:
         m, W = self.m, self.W
         label = "FINAL"
         if m.home_pens is not None or m.status == "PEN":
@@ -2179,11 +2191,14 @@ class ReelRenderer:
         stats = self._stat_rows()
         top = self.Y(0.262)
         rows = max(len(items) for items in cols.values())
+        # The MVP closes the card, under the statistics: they, and the list
+        # above them, make room for him.
+        bottom = self.Y(_PANEL_BOTTOM) - (self.Y(_MVP_H + 0.024) if self.mvp else 0)
         # The statistics keep their place under the list, so a long list gets
         # tighter lines instead of pushing them off the card; with none (the
         # Catalan tiers) the list has the card to itself and reads larger.
-        room = self.Y(_PANEL_BOTTOM) - top - (40 + 58 * len(stats) if stats else 0)
-        line_h = min(46 if stats else 62, room / max(rows, 1))
+        room = bottom - top - (40 + 58 * len(stats) if stats else 0)
+        line_h = max(24, min(46 if stats else 62, room / max(rows, 1)))
         text_size = int(34 * line_h / 46)
         alone = min(len(items) for items in cols.values()) == 0
         for side, fx, anchor in ((m.home, 0.06, "l"), (m.away, 0.94, "r")):
@@ -2196,7 +2211,7 @@ class ReelRenderer:
 
         if stats:
             p_top = top + max(rows, 1) * line_h + 10
-            row_h = min(86, (self.Y(_PANEL_BOTTOM) - p_top - 30) / len(stats))
+            row_h = min(86, (bottom - p_top - 30) / len(stats))
             p_bot = p_top + 30 + row_h * len(stats)
             if row_h >= 58:
                 x0, x1 = self.X(0.045), self.X(0.955)
@@ -2206,6 +2221,58 @@ class ReelRenderer:
                 for k, (label, hv, av, hs, as_) in enumerate(stats):
                     self._stat_row(img, label, hv, av, hs, as_,
                                    p_top + 18 + k * row_h, row_h, lt, 0.7 + 0.15 * k)
+        if self.mvp is not None:
+            q = _back(_p(lt, self._mvp_in(sc), 0.45))
+            band = self._mvp_sprite()
+            _blit(img, band, W / 2, self.Y(_PANEL_BOTTOM) - band.height / 2,
+                  alpha=min(1.0, q * 1.6), scale=0.86 + 0.14 * q)
+
+    def _mvp_in(self, sc: Scene) -> float:
+        """When the MVP comes onto the final card: as the voice names him, or
+        once the statistics are in when he is shown without being read out."""
+        return sc.mvp_at - sc.start if sc.mvp_at is not None else 1.8
+
+    def _mvp_sprite(self) -> Image.Image:
+        """The MVP's band: his crest, his name and why, his shirt, and a gold
+        "NUESTRO MVP" tag on its top edge."""
+        if self._mvp_band is not None:
+            return self._mvp_band
+        mvp, W = self.mvp, self.W
+        w, h, tag_h = int(W * 0.91), self.Y(_MVP_H), 30
+        band = Image.new("RGBA", (w, h + tag_h), (0, 0, 0, 0))
+        ImageDraw.Draw(band).rounded_rectangle([2, tag_h, w - 3, tag_h + h - 3], radius=28,
+                                               fill=(10, 14, 28, 232), outline=(*GOLD, 255),
+                                               width=4)
+        tag = _pill_sprite("NUESTRO MVP", "cond", 36, INK, (*GOLD, 255), pad_x=24,
+                           pad_y=8, icon="star")
+        band.alpha_composite(tag, ((w - tag.width) // 2, tag_h - tag.height // 2 + 2))
+        mid = tag_h + h / 2 + 8
+        accent = self.acc(mvp.team)
+        crest = int(h * 0.62)
+        url = self.m.home_logo if mvp.team == self.m.home else self.m.away_logo
+        _blit(band, _crest_sprite(url, crest, mvp.team, accent), 34 + crest / 2, mid)
+        player = self._player(mvp.player)
+        shirt = int(h * 0.62)
+        if player is not None and player.number:
+            kit = KEEPER if mvp.saves else accent
+            _blit(band, _shirt_sprite(player.number, kit, shirt), w - 30 - shirt / 2, mid)
+        x0 = 34 + crest + 26
+        room = w - x0 - (shirt + 50 if player is not None and player.number else 34)
+        name, size = _fit_name(mvp.player.upper(), "cond", 64, room, floor=34)
+        _blit(band, _text_sprite(name, "cond", size, WHITE), x0, mid - 22, anchor="l")
+        why = "  ·  ".join(why_shown(mvp))
+        _blit(band, _text_sprite(why, "cond", _fit(why, "cond", 38, room), GOLD), x0, mid + 30,
+              anchor="l")
+        self._mvp_band = band
+        return band
+
+    def _player(self, name: str):
+        """The player of that name in either squad (for his shirt number)."""
+        for xi in (self.m.home_lineup, self.m.away_lineup):
+            for p in [*xi.players, *xi.bench] if xi else []:
+                if p.name == name:
+                    return p
+        return None
 
     def _final_lines(self) -> list[tuple[str | None, str, str]]:
         """(side, icon, text) for the final card, in the order of each player's

@@ -30,6 +30,7 @@ from .espn import (
     _lineups,
     _minute,
     _missed_penalties,
+    _player_stats,
     _substitutions,
     _team_stats,
     _with_victim,
@@ -99,7 +100,8 @@ def _detail_from_summary(slug: str, event_id: str) -> dict:
                               reason=_with_victim(_card_reason(ke.get("text")),
                                                   player, victims)))
     return {"goals": goals, "cards": merge_second_yellow(cards),
-            "stats": _team_stats(data), "notes": _key_notes(data),
+            "stats": _team_stats(data), "player_stats": _player_stats(data),
+            "notes": _key_notes(data),
             "subs": _substitutions(data), "missed_pens": _missed_penalties(data),
             "lineups": _lineups(data)}
 
@@ -135,6 +137,7 @@ def enrich(cfg, match: Match) -> Match:
                     if not match.cards:
                         match.cards = detail["cards"]
                     match.stats = match.stats or detail["stats"]
+                    match.player_stats = match.player_stats or detail["player_stats"]
                     match.notes = match.notes or detail["notes"]
                     match.subs = match.subs or detail["subs"]
                     match.missed_pens = match.missed_pens or detail["missed_pens"]

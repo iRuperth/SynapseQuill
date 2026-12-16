@@ -156,6 +156,11 @@ class Match:
     #          "minute · text", already in chronological order.
     stats: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # Each player's own numbers, which the man of the match is picked by (see
+    # mvp.py): {player: {"team", "assists", "shots_on", "conceded", and "saves"
+    # for a keeper}} — from ESPN's rosters, for those who played. Empty when the
+    # provider has none (the Catalan tiers), and the pick rests on the goals.
+    player_stats: dict = field(default_factory=dict)
     # Each side's colours as the provider reports them, primary first, as hex
     # without the '#' ("C8142F", "000000"). Only the video reads them, to tint
     # its accents per team; empty when the source has none, and the graphics

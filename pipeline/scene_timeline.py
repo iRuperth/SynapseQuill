@@ -47,6 +47,7 @@ class Scene:
     # lineup: when the voice names each of its players, in the order of
     # Lineup.players; empty when the elevens are shown and not read out.
     named: list[float | None] = field(default_factory=list)
+    mvp_at: float | None = None               # final: when the voice names the MVP
 
 
 # Shortest time each kind of scene stays up: long enough to read, short enough
@@ -405,6 +406,16 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                 toks[i] = ""
         end = heard[-1][-1][0]
         t_first = times[end] - _PRE_ROLL if end < len(times) else times[-1]
+    # The man of the match, when he is read out: blanked too, because it names
+    # a scorer once more, after the last goal (see mvp.py).
+    from .mvp import mvp_sentence
+    said = mvp_sentence(match)
+    heard_mvp = _follow(toks, [(said, None)]) if said else None
+    mvp_i = None
+    if heard_mvp is not None:
+        mvp_i = heard_mvp[0][0]
+        for i in range(mvp_i, heard_mvp[-1][0]):
+            toks[i] = ""
     picks = _align(events, toks)
     scores = running_scores(match, events)
 
@@ -428,6 +439,10 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                 final_i = kicks
     if final_i is None:
         final_i = _first(toks, {"posesion"}, after)
+    # The MVP is told on the final card, with the statistics: it comes up by
+    # then at the latest.
+    if mvp_i is not None and (final_i is None or final_i > mvp_i):
+        final_i = mvp_i
     cta_i = _first(toks, _CTA_WORDS, (final_i if final_i is not None else after) + 1)
     t_final = times[final_i] - _PRE_ROLL if final_i is not None else None
     t_cta = times[_cta_start(words, cta_i)] - _PRE_ROLL if cta_i is not None else None
@@ -592,5 +607,7 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                 if hit is None or not (scene.start + 0.4 <= hit <= scene.end - 0.3):
                     hit = scene.start + min(0.5, 0.4 * dur)
                 scene.impact = hit
+        elif kind == "final" and mvp_i is not None:
+            scene.mvp_at = times[mvp_i] - _PRE_ROLL
         scenes.append(scene)
     return scenes
