@@ -253,6 +253,13 @@ def _kicks_line(match: Match) -> str:
 # A play-by-play note that says how a penalty came about: who drew it, who gave
 # it away. Told with that penalty, not after it.
 _PENALTY_WON = re.compile(r"draws a foul in the penalty area|penalty conceded by", re.IGNORECASE)
+# ESPN's "draws a foul" came back as "dibuja la falta": said plainly, it cannot.
+_DRAWS_A_FOUL = re.compile(r"\bdraws a foul in the penalty area\b", re.IGNORECASE)
+
+
+def _plain(note: str) -> str:
+    """A note in words the narrator will not translate word for word."""
+    return _DRAWS_A_FOUL.sub("is brought down in the penalty area and wins the penalty", note)
 
 
 def _miss_line(p: MissedPenalty) -> str:
@@ -392,13 +399,15 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
         if not sep or minute.startswith("Penalty shoot-out"):
             kicks.append(n)
             continue
+        won = bool(_PENALTY_WON.search(text))
+        text = _plain(text)
         when = minute_key(minute)
         # Who drew a penalty and who gave it away belong to that penalty, told
         # before how it ended. As notes after it, Real Ávila 1-3 Real Madrid heard
         # the miss, then who had won it, then who had conceded it.
         pen = next((i for i, (k, _, what) in enumerate(timed)
                     if k == when and what == "penalty"), None)
-        if pen is not None and _PENALTY_WON.search(text):
+        if pen is not None and won:
             k, line, what = timed[pen]
             lead = " — how the penalty came about (a FACT, tell it before how it ended): "
             timed[pen] = (k, f"{line} {text}" if lead in line else f"{line}{lead}{text}", what)
@@ -915,8 +924,9 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "('tras la revisión', 'finalmente', 'después de mirarlo de nuevo') so it "
         "sounds like live commentary, not a notification. Weave each note in at "
         "its minute as part of the story; do not invent a moment that is not "
-        "listed. A PENALTY may come with how it came about — 'X draws a foul in the "
-        "penalty area' (X PROVOKED it), 'penalty conceded by Y' (Y COMMITTED it): "
+        "listed. A PENALTY may come with how it came about — 'X is brought down in "
+        "the penalty area and wins the penalty' (X WON it), 'penalty conceded by Y' "
+        "(Y COMMITTED the foul): "
         "tell the whole penalty ONCE, in one sentence, in the order it happened — "
         "the foul and who won it, who took it, how it ended — and never come back "
         "to it. Keep who-did-what exactly as stated; never swap who drew it for "

@@ -67,8 +67,10 @@ def test_the_minute_is_one_passage_with_the_penalty_told_once_and_whole():
     assert len(lines) == 1 and "ONE PASSAGE OF PLAY" in lines[0]
     line = lines[0]
     # The penalty first, how it came about inside it, then the own goal.
-    assert line.index("PENALTY NOT SCORED") < line.index("draws a foul") \
+    assert line.index("PENALTY NOT SCORED") < line.index("is brought down in the penalty area") \
         < line.index("Penalty conceded by Éder Militão") < line.index("OWN GOAL")
+    # ESPN's "draws a foul" was told as "dibuja la falta".
+    assert "draws a foul" not in facts
     assert "NOTE (tell it here" not in facts
     assert "Andrii Lunin (of Real Madrid) puts the ball into his own net; it counts for " \
            "Real Ávila" in line
