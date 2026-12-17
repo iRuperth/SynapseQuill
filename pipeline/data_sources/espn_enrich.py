@@ -81,7 +81,7 @@ def _detail_from_summary(slug: str, event_id: str) -> dict:
     data = r.json()
     goals, cards = [], []
     victims = _card_victims(data)
-    for ke in data.get("keyEvents", []):
+    for seq, ke in enumerate(data.get("keyEvents", [])):
         ttype = (ke.get("type") or {}).get("text", "")
         team = (ke.get("team") or {}).get("displayName", "")
         minute = _minute(ke.get("clock"), "?")
@@ -93,12 +93,13 @@ def _detail_from_summary(slug: str, event_id: str) -> dict:
                 player=player, team=team, minute=minute,
                 kind=_goal_kind(ke, ttype, text),
                 description=text,   # vivid play description
+                seq=seq,
             ))
         elif "Card" in ttype or "card" in ttype.lower():
             color = "Red" if "Red" in ttype else "Yellow"
             cards.append(Card(player=player, team=team, minute=minute, color=color,
                               reason=_with_victim(_card_reason(ke.get("text")),
-                                                  player, victims)))
+                                                  player, victims), seq=seq))
     return {"goals": goals, "cards": merge_second_yellow(cards),
             "stats": _team_stats(data), "player_stats": _player_stats(data),
             "notes": _key_notes(data),

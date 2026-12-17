@@ -170,7 +170,26 @@ def events_in_order(match: Match) -> list[tuple[str, Goal | Card | MissedPenalty
                    if events[i][0] in ("miss", "sub") or minute_key(events[i][1].minute) <= when),
                   0)
         events.insert(at, (kind, ev))
-    return events
+    return _in_play_order(events)
+
+
+def _in_play_order(events: list) -> list:
+    """The events of one minute in the provider's order of play, when it gives
+    every one of them a place. Goals-first told Real Ávila 1-3 Real Madrid's own
+    goal at 90+1 before the penalty that hit the bar and came back off the
+    keeper into the net. A minute holding a change, or anything without a
+    place, keeps the order above."""
+    out: list = []
+    run: list = []
+    for item in [*events, None]:
+        if run and (item is None or minute_key(item[1].minute) != minute_key(run[0][1].minute)):
+            if len(run) > 1 and all(getattr(ev, "seq", -1) >= 0 for _, ev in run):
+                run.sort(key=lambda e: e[1].seq)
+            out += run
+            run = []
+        if item is not None:
+            run.append(item)
+    return out
 
 
 def _names(ev) -> list[str]:

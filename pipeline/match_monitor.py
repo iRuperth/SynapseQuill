@@ -32,6 +32,9 @@ class Goal:
     minute: str          # "23" or "90+4"
     kind: str            # "Normal Goal", "Penalty", "Own Goal"
     description: str = ""  # how it happened, e.g. "left footed shot..." (from ESPN)
+    # The provider's own order of play — the event's place in ESPN's key events —
+    # which settles what came first within one minute; -1 when it gives none.
+    seq: int = -1
 
 
 @dataclass
@@ -46,6 +49,7 @@ class Card:
     second_yellow: bool = False  # a Red that came from a SECOND booking (double
     #                      yellow). The timeline draws a 'yellow+yellow -> red'
     #                      icon for it and the narrator says 'doble amarilla'.
+    seq: int = -1        # the provider's order of play, see Goal.seq
 
 
 @dataclass
@@ -68,6 +72,7 @@ class MissedPenalty:
     outcome: str         # "saved" | "woodwork" | "wide"
     keeper: str = ""     # who saved it, when the provider says
     description: str = ""  # the provider's own sentence
+    seq: int = -1        # the provider's order of play, see Goal.seq
 
 
 @dataclass

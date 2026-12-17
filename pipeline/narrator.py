@@ -250,6 +250,11 @@ def _kicks_line(match: Match) -> str:
     return "; ".join(sides)
 
 
+# A play-by-play note that says how a penalty came about: who drew it, who gave
+# it away. Told with that penalty, not after it.
+_PENALTY_WON = re.compile(r"draws a foul in the penalty area|penalty conceded by", re.IGNORECASE)
+
+
 def _miss_line(p: MissedPenalty) -> str:
     """A penalty that did not go in, as a fact of its own."""
     how = _NOT_SCORED.get(p.outcome, "not scored")
@@ -327,10 +332,19 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
     scores = running_scores(match, [("goal", g) for g in ordered])
     after = ({id(g): s for g, (_, s) in zip(ordered, scores, strict=True)}
              if scores else {})
+    from .scoreline import credited_side
     for g in match.goals:
         kind = "penalty goal" if "Pen" in g.kind else (
             "own goal" if "Own" in g.kind else "goal")
         line = f"minute {g.minute}: {kind} for {g.team}, scored by {g.player}"
+        if kind == "own goal":
+            # "own goal for Real Madrid, scored by Andrii Lunin" was told as
+            # "autogol de Real Ávila": say whose net it went in and who it counts for.
+            side = credited_side(match, g)
+            his = (match.away if side == match.home else match.home) if side else ""
+            line = (f"minute {g.minute}: OWN GOAL — {g.player}"
+                    f"{f' (of {his})' if his else ''} puts the ball into his own net"
+                    f"{f'; it counts for {side}' if side else ''}")
         if id(g) in after:
             h, a = after[id(g)]
             line += f" (score now {match.home} {h}-{a} {match.away})"
@@ -360,14 +374,15 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
     # The reel's scenes follow this same order, so it is asked of the timeline
     # rather than worked out twice.
     from .scene_timeline import events_in_order, minute_key
-    timed = []
+    timed = []                                  # (minute, line, what it is)
     for kind, ev in events_in_order(match):
         if kind == "miss":
-            timed.append((minute_key(ev.minute), _miss_line(ev)))
+            timed.append((minute_key(ev.minute), _miss_line(ev), "penalty"))
         elif kind == "woodwork":
-            timed.append((minute_key(ev.minute), _wood_line(ev)))
+            timed.append((minute_key(ev.minute), _wood_line(ev), kind))
         elif kind != "sub":
-            timed.append((minute_key(ev.minute), told[id(ev)]))
+            pen = kind == "goal" and "Pen" in (ev.kind or "")
+            timed.append((minute_key(ev.minute), told[id(ev)], "penalty" if pen else kind))
     # The play-by-play notes go in at their minute. Listed apart, after the
     # events, they were told after them: FC Cartagena 1-1 Sevilla had two shots
     # off the post, at 10 and 74, narrated after the equaliser at 85.
@@ -378,11 +393,34 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
             kicks.append(n)
             continue
         when = minute_key(minute)
-        at = next((i for i, (k, _) in enumerate(timed) if k > when), len(timed))
+        # Who drew a penalty and who gave it away belong to that penalty, told
+        # before how it ended. As notes after it, Real Ávila 1-3 Real Madrid heard
+        # the miss, then who had won it, then who had conceded it.
+        pen = next((i for i, (k, _, what) in enumerate(timed)
+                    if k == when and what == "penalty"), None)
+        if pen is not None and _PENALTY_WON.search(text):
+            k, line, what = timed[pen]
+            lead = " — how the penalty came about (a FACT, tell it before how it ended): "
+            timed[pen] = (k, f"{line} {text}" if lead in line else f"{line}{lead}{text}", what)
+            continue
+        at = next((i for i, (k, _, _) in enumerate(timed) if k > when), len(timed))
         timed.insert(at, (when, f"minute {minute}: NOTE (tell it here only if it "
-                                f"adds something) — {text}"))
-    events = [line for _, line in timed] + kicks
-    extra_time = any(k[0] > 90 for k, _ in timed)
+                                f"adds something) — {text}", "note"))
+    # One minute holding several facts is one passage of play: given line by
+    # line, each with its minute, the narrator said "al minuto 90+1" four times.
+    from itertools import groupby
+    events = []
+    for _, run in groupby(timed, key=lambda t: t[0]):
+        same = [line for _, line, _ in run]
+        if len(same) == 1:
+            events.append(same[0])
+            continue
+        minute = same[0].split(":", 1)[0].removeprefix("minute ")
+        parts = "; ".join(f"({chr(97 + j)}) {ln.split(': ', 1)[1]}" for j, ln in enumerate(same))
+        events.append(f"minute {minute}: ONE PASSAGE OF PLAY — say the minute once and "
+                      f"tell these in this order, each once: {parts}")
+    events += kicks
+    extra_time = any(k[0] > 90 for k, _, _ in timed)
 
     if match.goals or match.cards or match.missed_pens or match.woodwork:
         lines.append("Match events in chronological order (narrate ALL of them, in this order):")
@@ -877,12 +915,14 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "('tras la revisión', 'finalmente', 'después de mirarlo de nuevo') so it "
         "sounds like live commentary, not a notification. Weave each note in at "
         "its minute as part of the story; do not invent a moment that is not "
-        "listed. When a note explains "
-        "a PENALTY — 'X draws a foul in the penalty area' (X PROVOKED it) or "
-        "'penalty conceded by Y after a foul in the penalty area' (Y COMMITTED it) "
-        "— tie it to that penalty goal: 'X se ganó el penal tras ser derribado en "
-        "el área', 'penal por la falta de Y dentro del área'. Keep who-did-what "
-        "exactly as stated; never swap who drew it for who conceded it.\n"
+        "listed. A PENALTY may come with how it came about — 'X draws a foul in the "
+        "penalty area' (X PROVOKED it), 'penalty conceded by Y' (Y COMMITTED it): "
+        "tell the whole penalty ONCE, in one sentence, in the order it happened — "
+        "the foul and who won it, who took it, how it ended — and never come back "
+        "to it. Keep who-did-what exactly as stated; never swap who drew it for "
+        "who conceded it.\n"
+        "- ONE PASSAGE OF PLAY: when the facts give several things under one minute, "
+        "say that minute once and tell them in the order given, each once.\n"
         f"{extra_rules}"
         "- NEVER read team names in parentheses. Say them naturally — e.g. "
         "'gol del Girona, obra de Germán Martínez' or 'amarilla para Casemiro, del Real Madrid', "

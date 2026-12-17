@@ -1103,6 +1103,36 @@ def _woodwork_issues(match: Match, text: str) -> list[str]:
     return issues
 
 
+# A penalty that did not go in, told as scored. Real Ávila 1-3 Real Madrid: "Darius
+# Fustos convierte el tiro con la derecha, pero el balón se queda pegado en el
+# travesaño" — "convierte" is scoring, and the reel shows the miss.
+_SCORED_SAID = re.compile(r"\b(?:convierte|convirtio|transforma|transformo|anota|anoto|marca|"
+                          r"marco|materializa|materializo|mete|metio|clava|clavo)\b")
+_MISSED_SAID = re.compile(r"\b(?:falla|fallo|para|paro|detiene|detuvo|ataja|atajo|palo|poste|"
+                          r"larguero|travesano|fuera|desvia|desvio|yerra|erra|marra|estrella)\b")
+
+
+def _missed_pen_scored_issues(match: Match, text: str) -> list[str]:
+    """A missed penalty's taker said to score it: a scoring verb within a few
+    words after his name, before anything that says the kick failed."""
+    folded = _fold(text)
+    issues = []
+    for p in match.missed_pens:
+        for _, e in _name_windows(p.player, folded):
+            after = folded[e:e + 60]
+            scored, missed = _SCORED_SAID.search(after), _MISSED_SAID.search(after)
+            if scored and (not missed or scored.start() < missed.start()):
+                issues.append(f"{p.player} did NOT score his {p.minute}' penalty "
+                              f"({_NOT_SCORED_SAY.get(p.outcome, 'it was missed')}): never say "
+                              f"he converted or scored it")
+                break
+    return issues
+
+
+_NOT_SCORED_SAY = {"saved": "it was saved", "woodwork": "it hit the woodwork",
+                   "wide": "it went wide"}
+
+
 _VAR_SAID = re.compile(r"\bvar\b|\bmonitor\b")
 
 
@@ -1360,6 +1390,7 @@ def facts_check(match: Match, text: str, language: str = "es", *,
     if not summary:
         issues += _origin_issues(match, norm)
         issues += _woodwork_issues(match, norm)
+        issues += _missed_pen_scored_issues(match, norm)
         issues += _var_issues(match, norm)
         issues += _relative_minute_issues(match, norm)
         issues += _anticipation_issues(match, norm)

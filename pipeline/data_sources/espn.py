@@ -366,7 +366,7 @@ class EspnSource(FootballDataSource):
     def _events(summary: dict) -> tuple[list[Goal], list[Card]]:
         goals, cards = [], []
         victims = _card_victims(summary)
-        for ke in summary.get("keyEvents", []):
+        for seq, ke in enumerate(summary.get("keyEvents", [])):
             ttype = (ke.get("type") or {}).get("text", "")
             minute = _minute(ke.get("clock"), "?")
             team = (ke.get("team") or {}).get("displayName", "")
@@ -376,13 +376,13 @@ class EspnSource(FootballDataSource):
                 text = (ke.get("text") or "").strip()
                 goals.append(Goal(player=player, team=team, minute=minute,
                                   kind=_goal_kind(ke, ttype, text),
-                                  description=text))
+                                  description=text, seq=seq))
             elif "Card" in ttype or "card" in ttype.lower():
                 color = "Red" if "Red" in ttype else "Yellow"
                 cards.append(Card(player=player, team=team, minute=minute,
                                   color=color,
                                   reason=_with_victim(_card_reason(ke.get("text")),
-                                                      player, victims)))
+                                                      player, victims), seq=seq))
         return goals, merge_second_yellow(cards)
 
 
@@ -570,7 +570,7 @@ def _missed_penalties(summary: dict) -> list[MissedPenalty]:
     kick is never a key event, so none of these is one; _key_notes has those.
     """
     out = []
-    for ke in summary.get("keyEvents") or []:
+    for seq, ke in enumerate(summary.get("keyEvents") or []):
         text = " ".join((ke.get("text") or "").split())
         if ke.get("shootout") or not _NOT_SCORED.match(text):
             continue
@@ -584,7 +584,7 @@ def _missed_penalties(summary: dict) -> list[MissedPenalty]:
             player=player, team=(ke.get("team") or {}).get("displayName", ""),
             minute=_minute(ke.get("clock"), "?"),
             outcome="saved" if saved else "woodwork" if _PEN_WOODWORK.search(text) else "wide",
-            keeper=keeper.group(1) if keeper else "", description=text))
+            keeper=keeper.group(1) if keeper else "", description=text, seq=seq))
     return out
 
 
