@@ -1750,6 +1750,21 @@ class ReelRenderer:
         if not sides_known(xi):
             _blit(img, _text_sprite("Posiciones orientativas", "cond", 28, (214, 226, 220)),
                   x0 + 32, y0 + 36, alpha=0.9 * _out(_p(lt, 0.6, 0.4)), anchor="l")
+        elif any(t is not None for t in named):
+            # The line being read out, named in the corner as the voice gets to
+            # it: thirteen seconds of an eleven are otherwise one still picture.
+            from .lineup_speech import LINE_SHOWN, lines_of
+            called = dict(zip(map(id, xi.players), named, strict=False))
+            reached = sorted((min(times), line) for line, who in lines_of(xi)
+                             if (times := [called[id(p)] for p in who
+                                           if called.get(id(p)) is not None]))
+            now = [(at, line) for at, line in reached if lt >= at - 0.3]
+            if now:
+                at, line = now[-1]
+                q = _back(_p(lt, at - 0.3, 0.3))
+                _blit(img, _pill_sprite(LINE_SHOWN[line], "cond", 30, INK, (*GOLD, 255),
+                                        pad_x=16, pad_y=6),
+                      x0 + 26, y0 + 40, alpha=min(1.0, q * 1.5), scale=0.8 + 0.2 * q, anchor="l")
 
     def _xi_slots(self, xi: Lineup, pitch, w: int, h: int):
         """Where each player of an eleven stands on its pitch, worked out once:

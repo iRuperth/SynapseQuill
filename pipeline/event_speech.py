@@ -74,9 +74,10 @@ def _already_told(match: Match, sentences: list[str]) -> set[int]:
 
 
 def _sentences(match: Match, cards: bool, changes: bool,
-               skip: frozenset = frozenset()) -> list[_Told]:
+               skip: frozenset = frozenset(), yellows: bool = True) -> list[_Told]:
     """Every booking and change as the sentences that tell them, in order;
-    `skip` are the bookings (by id) the script already tells."""
+    `skip` are the bookings (by id) the script already tells, and without
+    `yellows` only the sendings-off are told."""
     events = events_in_order(match)
     names = spoken_names(match)
     seed = speech_text.seed_of(match.fixture_id)
@@ -105,7 +106,7 @@ def _sentences(match: Match, cards: bool, changes: bool,
     run: list[tuple[int, Card]] = []
     for i, (kind, ev) in enumerate(events):
         if kind == "card":
-            if cards and id(ev) not in skip:
+            if cards and id(ev) not in skip and (yellows or ev.color == "Red"):
                 run.append((i, ev))
             continue
         if kind == "sub" and not changes:
@@ -126,11 +127,14 @@ def _sentences(match: Match, cards: bool, changes: bool,
 
 
 def with_events(script: str, match: Match, *, cards: bool = True,
-                changes: bool = True) -> str:
-    """The script with the bookings and the changes read out where they belong."""
+                changes: bool = True, yellows: bool = True) -> str:
+    """The script with the bookings and the changes read out where they belong.
+    `yellows=False` keeps the sendings-off and leaves the yellow cards to the
+    screen: what a reel that runs long gives up before any word about a goal."""
     sentences, gaps = speech_text.split(script.strip())
     told = _sentences(match, cards, changes,
-                      frozenset(_already_told(match, sentences)) if cards else frozenset())
+                      frozenset(_already_told(match, sentences)) if cards else frozenset(),
+                      yellows)
     if not told:
         return script
     said = [_said_minute(s) for s in sentences]

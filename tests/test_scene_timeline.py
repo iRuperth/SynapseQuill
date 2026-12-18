@@ -88,12 +88,38 @@ def test_the_close_starts_at_the_question_even_inside_the_stats_cue():
 def test_an_event_the_voice_never_names_keeps_its_place():
     card = Card("Pepe", "Levante", "50", "Yellow")
     subs, total = _cues("Empieza el partido.", "En el 20, Lamine Yamal marca, ¡GOL!",
-                        "Se juega en el centro del campo.",
+                        "Se juega en el centro del campo y el Levante no encuentra la "
+                        "manera de salir de su área durante un buen rato.",
                         "En el 70, Raphinha anota, ¡GOL!", "Y termina dos a cero.",
                         "¡Síguenos!")
     scenes = build(_match([YAMAL, RAPHINHA], [card], hg=2), subs, total)
     order = [s.event.player for s in scenes if s.event is not None]
     assert order == ["Lamine Yamal", "Pepe", "Raphinha"]
+
+
+def test_a_booking_nobody_tells_never_cuts_a_goal_short():
+    """A reel that ran long stops reading the yellow cards out. Spread between
+    the goals as a goal is, each took half of the scene before it; with no room
+    after that goal has been told, the booking stays on the opening card's
+    count."""
+    card = Card("Pepe", "Levante", "50", "Yellow")
+    subs, total = _cues("Empieza el partido.", "En el 20, Lamine Yamal marca, ¡GOL!",
+                        "En el 70, Raphinha anota, ¡GOL!", "Y termina dos a cero.",
+                        "¡Síguenos!")
+    scenes = build(_match([YAMAL, RAPHINHA], [card], hg=2), subs, total)
+    assert [s.event.player for s in scenes if s.event is not None] == ["Lamine Yamal", "Raphinha"]
+    yamal, raphinha = _scene(scenes, "Lamine Yamal"), _scene(scenes, "Raphinha")
+    assert yamal.end == raphinha.start
+
+
+def test_a_sending_off_nobody_tells_is_still_shown():
+    red = Card("Pepe", "Levante", "50", "Red")
+    subs, total = _cues("Empieza el partido.", "En el 20, Lamine Yamal marca, ¡GOL!",
+                        "En el 70, Raphinha anota, ¡GOL!", "Y termina dos a cero.",
+                        "¡Síguenos!")
+    scenes = build(_match([YAMAL, RAPHINHA], [red], hg=2), subs, total)
+    assert [s.event.player for s in scenes if s.event is not None] == \
+        ["Lamine Yamal", "Pepe", "Raphinha"]
 
 
 def test_events_follow_the_narrators_order():

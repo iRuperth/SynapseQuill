@@ -132,6 +132,36 @@ def test_wing_backs_step_out_of_a_line_of_five():
     assert at["CM-L"][1] < at["LB"][1]                  # and stay behind the midfield
 
 
+def test_the_line_being_read_out_is_named_on_the_pitch(monkeypatch):
+    """Thirteen seconds of an eleven were one still picture: the corner of the
+    pitch now says which line the voice has got to. Only for a formation
+    somebody reported, and only when the eleven is read out."""
+    r = ms.ReelRenderer(_match(), [Scene("hook", 0.0, 5.0)], 1080, 1920, 5.0)
+    texts = []
+    real = ms._pill_sprite
+    monkeypatch.setattr(ms, "_pill_sprite",
+                        lambda text, *a, **k: texts.append(text) or real(text, *a, **k))
+    xi = Lineup("Rōnin FC", rows_by_formation(
+        [Player(f"Player {n}", f"Player {n}", str(n), place=n) for n in range(1, 12)],
+        "4-2-3-1"), "4-2-3-1")
+    named = [2.0 + k for k in range(11)]             # the keeper at 2 s, a name a second
+
+    def shown(lt, times=named, side=xi):
+        texts.clear()
+        r._lineup(ms.Image.new("RGBA", (1080, 1920)), side, lt, times)
+        return [t for t in texts if t in ("PORTERÍA", "DEFENSA", "CENTRO DEL CAMPO",
+                                          "MEDIAPUNTA", "ATAQUE")]
+
+    assert shown(1.0) == []                                     # nobody called yet
+    assert shown(2.2) == ["PORTERÍA"]
+    assert shown(4.0) == ["DEFENSA"]
+    assert shown(7.5) == ["CENTRO DEL CAMPO"]
+    assert shown(10.0) == ["MEDIAPUNTA"]
+    assert shown(12.5) == ["ATAQUE"]
+    assert shown(12.5, times=[]) == []                          # shown, not read out
+    assert shown(12.5, side=Lineup("Rōnin FC", xi.rows)) == []  # no formation reported
+
+
 def test_a_shirt_waits_faint_until_its_player_is_named(monkeypatch):
     r = _renderer(_match())
     drawn = {}

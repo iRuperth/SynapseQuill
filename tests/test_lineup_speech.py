@@ -57,6 +57,17 @@ def test_the_elevens_are_told_by_lines_and_without_numbers():
     assert not any(c.isdigit() for c in text)
 
 
+def test_the_lines_the_screen_names_are_the_ones_the_voice_tells():
+    from pipeline.lineup_speech import LINE_SHOWN, lines_of
+    assert [(line, len(who)) for line, who in lines_of(MADRID)] == [
+        ("G", 1), ("D", 4), ("M", 3), ("F", 3)]
+    assert [LINE_SHOWN[line] for line, _ in lines_of(REAL)] == [
+        "PORTERÍA", "DEFENSA", "CENTRO DEL CAMPO", "MEDIAPUNTA", "ATAQUE"]
+    assert [p.label for p in dict(lines_of(REAL))["A"]] == ["Barrenetxea", "Méndez", "Kubo"]
+    plain = Lineup("Real Madrid", MADRID.rows)                  # no formation reported
+    assert lines_of(plain) == []
+
+
 def test_a_side_without_a_formation_is_a_plain_list():
     """The Catalan sources give eleven names. "En defensa" would be a guess."""
     xi = Lineup("Rōnin FC", [[Player(n, n)] for n in (
@@ -192,7 +203,7 @@ def generate(monkeypatch, tmp_path):
     import pipeline.video_assembler as assembler
     import pipeline.voice_generator as voice
 
-    def run(with_xi, without, language="es", squeezed=None, squeezed_secs=None):
+    def run(with_xi, without, language="es", squeezed=None, squeezed_secs=None, secs=None):
         cfg = SimpleNamespace(LANGUAGE=language, system_preamble="", LLM_PROVIDER="x",
                               JUDGE_PROVIDER="x", JUDGE_MODEL="x", AUTO_UPLOAD=False,
                               CONTENT_DIR=tmp_path, IMAGE_DIR=tmp_path, YOUTUBE_PRIVACY="private",
@@ -214,7 +225,8 @@ def generate(monkeypatch, tmp_path):
         monkeypatch.setattr(voice, "synthesize",
                             lambda cfg, text, **k: spoken.append(text) or (tmp_path / "a", []))
         monkeypatch.setattr(runner, "_audio_seconds",
-                            lambda _p: squeezed_secs if squeezed and squeezed[:20] in spoken[-1]
+                            lambda _p: secs(spoken[-1]) if secs
+                            else squeezed_secs if squeezed and squeezed[:20] in spoken[-1]
                             else with_xi if "Este es el once" in spoken[-1] else without)
         return runner.run_match("x", _match()), spoken, len(drafts)
     return run
@@ -263,9 +275,31 @@ def test_the_goodbye_is_the_reels_own_and_a_booking_is_told_once(generate):
     assert result["narration"] == f"{HOOK} {BODY}"
 
 
-def test_a_booking_the_narrator_left_out_is_read_from_the_data(generate):
-    result, spoken, _ = generate(190.0, 171.0, squeezed="Al 20, gol de Mbappé. "
-                                 "Termina 1-0.", squeezed_secs=150.0)
-    last = spoken[-1]
-    assert last.index("gol de Mbappé") < last.index("Igor Zubeldia") < last.index("Termina 1-0")
-    assert "amarilla" in last[last.index("gol de Mbappé"):last.index("Termina 1-0")].lower()
+def test_a_booking_the_narrator_left_out_is_read_from_the_data(generate, monkeypatch):
+    monkeypatch.setitem(globals(), "BODY", "Al 20, gol de Mbappé. Termina 1-0.")
+    _, spoken, _ = generate(125.0, 106.0)
+    told = spoken[0]
+    assert told.index("gol de Mbappé") < told.index("Igor Zubeldia") < told.index("Termina 1-0")
+    assert "amarilla" in told[told.index("gol de Mbappé"):told.index("Termina 1-0")].lower()
+
+
+def test_a_voice_that_runs_over_stops_reading_the_yellow_cards_before_any_goal_is_cut(
+        generate, monkeypatch):
+    """The yellow cards are counted on the opening card, so they are what a
+    long reel gives up — after the changes and the MVP, before the script is
+    rewritten shorter and the goals lose how they came."""
+    monkeypatch.setitem(globals(), "BODY", "Al 20, gol de Mbappé. Termina 1-0.")
+    result, spoken, drafts = generate(
+        0, 0, secs=lambda text: 190.0 if "amarilla" in text.lower() else 170.0)
+    assert drafts == 1 and result["audio_seconds"] == 170.0
+    assert "gol de Mbappé" in spoken[-1] and "amarilla" not in spoken[-1].lower()
+
+
+def test_a_sending_off_is_told_however_long_the_voice_runs(generate, monkeypatch):
+    import pipeline.runner as runner
+    monkeypatch.setitem(globals(), "BODY", "Al 20, gol de Mbappé. Termina 1-0.")
+    sent_off = _match(cards=[Card("Igor Zubeldia", "Real Sociedad", "33", "Red")])
+    monkeypatch.setitem(globals(), "_match", lambda **kw: sent_off)
+    _, spoken, drafts = generate(0, 0, secs=lambda text: 190.0)
+    assert drafts == 1 + runner._DURATION_MAX_ATTEMPTS
+    assert all("expulsado Igor Zubeldia" in s for s in spoken)

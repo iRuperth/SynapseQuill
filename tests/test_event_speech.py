@@ -103,3 +103,16 @@ def test_a_penalty_that_was_missed_keeps_its_place_too():
     m = Match(4, "FT", "Sant Andreu", "Valencia", 0, 0, missed_pens=[miss], cards=[card])
     told = with_events("Ya en el 58, penalti: lo lanza Pepelu y ¡al larguero! Y termina 0-0.", m)
     assert told.index("Javi Gómez") < told.index("Ya en el 58")
+
+
+def test_a_reel_that_runs_long_keeps_the_sendings_off_and_drops_the_yellow_cards():
+    m = _match(cards=[Card("Óscar De Frutos", "Real Ávila", "30", "Yellow", "a bad foul", seq=2),
+                      Card("Boubacar Bonfing Diallo", "Real Ávila", "57", "Red",
+                           "violent conduct", seq=3)])
+    told = with_events(NARRATED, m, yellows=False)
+    assert "De Frutos" not in told.split("Carlos Luengo")[0]
+    assert "amarilla" not in told.lower()
+    assert _at(told, "Dumfries") < _at(told, "expulsado", "Diallo") < _at(told, "Espí")
+    assert "El Real Ávila se queda con diez" in told
+    # ... and the changes are still read where they happened.
+    assert _at(told, "Diallo") < _at(told, "Bernardo Silva")

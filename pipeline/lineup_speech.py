@@ -83,10 +83,18 @@ _WHERE = {"G": "en la portería,", "D": "en defensa,", "M": "en el centro del ca
           "A": "en la mediapunta,", "F": "arriba,"}
 
 
-def _lines(xi: Lineup) -> list[tuple[str, list[Player]]]:
-    """The eleven by lines, as they are told: the rows of a formation belong to
-    the defence, the midfield, the line behind the striker ("en la mediapunta")
-    or the attack, and two rows of the same line are said together."""
+# ... and what the reel writes on the pitch while that line is read out.
+LINE_SHOWN = {"G": "PORTERÍA", "D": "DEFENSA", "M": "CENTRO DEL CAMPO", "A": "MEDIAPUNTA",
+              "F": "ATAQUE"}
+
+
+def lines_of(xi: Lineup) -> list[tuple[str, list[Player]]]:
+    """The eleven by lines, each under its letter (G, D, M, A, F): the rows of a
+    formation belong to the goal, the defence, the midfield, the line behind
+    the striker or the attack, and two rows of one line go together. [] for an
+    eleven with no reported formation, whose rows claim no such thing."""
+    if not xi.formation:
+        return []
     rows = xi.rows[1:]
     said: dict[str, list[Player]] = {"G": list(xi.rows[0]), "D": [], "M": [], "A": [], "F": []}
     for i, (row, shape) in enumerate(zip(rows, shapes_of(xi.formation, [len(r) for r in rows]),
@@ -97,7 +105,13 @@ def _lines(xi: Lineup) -> list[tuple[str, list[Player]]]:
         if line == "M" and 1 < i == len(rows) - 2 and all(_depth(p.position) >= 4 for p in row):
             line = "A"
         said[line] += row
-    lines = [(where, said[line]) for line, where in _WHERE.items() if said[line]]
+    return [(line, who) for line, who in said.items() if who]
+
+
+def _lines(xi: Lineup) -> list[tuple[str, list[Player]]]:
+    """The eleven by lines, as they are told: "en la portería, …; en defensa,
+    …; y arriba, …"."""
+    lines = [(_WHERE[line], who) for line, who in lines_of(xi)]
     where, who = lines[-1]
     return [*lines[:-1], (f"y {where}", who)]
 

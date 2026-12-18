@@ -346,12 +346,21 @@ def _settle(kinds: list[str], wanted: list[float], total: float,
     return starts
 
 
+def _quiet(event) -> bool:
+    """A change or a booking: what a reel can show in passing, or not at all,
+    when the voice does not tell it. A goal, a penalty or a sending-off cannot."""
+    kind, ev = event
+    return kind == "sub" or (kind == "card" and ev.color != "Red")
+
+
 def _place_unsaid_changes(events, wanted: list[float | None], impacts: list[float | None],
                           t_first: float, t_final: float) -> None:
-    """Give a change the voice never mentions a short card right before whatever
-    comes next, when the event before it has had its time; otherwise leave it
-    out (its slot stays None). Spreading it evenly, as a goal is, would cut a
-    goal's scene while the voice is still telling it.
+    """Give a change or a booking the voice never mentions a short card right
+    before whatever comes next, when the event before it has had its time;
+    otherwise leave it out (its slot stays None). Spreading it evenly, as a goal
+    is, would cut a goal's scene while the voice is still telling it. The
+    bookings go unsaid when a reel that ran long stops reading them out, and
+    then they were spread over the goals.
 
     The event before has had its time only once its moment is past, not merely
     _AFTER_EVENT after it opened: a goal whose shout closes a long sentence
@@ -361,11 +370,11 @@ def _place_unsaid_changes(events, wanted: list[float | None], impacts: list[floa
     Uzbekistan five seconds early, under a 90+2' change."""
     i = 0
     while i < len(events):
-        if wanted[i] is not None or events[i][0] != "sub":
+        if wanted[i] is not None or not _quiet(events[i]):
             i += 1
             continue
         j = i
-        while j < len(events) and wanted[j] is None and events[j][0] == "sub":
+        while j < len(events) and wanted[j] is None and _quiet(events[j]):
             j += 1
         before = next((k for k in range(i - 1, -1, -1) if wanted[k] is not None), None)
         free = t_first + _AFTER_EVENT
@@ -625,7 +634,7 @@ def build(match: Match, subtitles: list[dict], total: float, *,
     lo, hi = t_first, t_final
     known = [(i, t) for i, t in enumerate(wanted) if t is not None]
     for i, t in enumerate(wanted):
-        if t is not None or events[i][0] == "sub":
+        if t is not None or _quiet(events[i]):
             continue
         prev = max(((j, v) for j, v in known if j < i), default=(-1, lo))
         nxt = min(((j, v) for j, v in known if j > i), default=(len(wanted), hi))

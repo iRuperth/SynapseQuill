@@ -235,6 +235,7 @@ def run_match(profile_id: str, match: Match, *,
             # (narrator.narrate), so those two are read in either format.
             spanish = cfg.LANGUAGE == "es"
             read = {"opening": spanish, "cards": spanish, "closing": spanish,
+                    "yellows": spanish,
                     "elevens": fmt.vertical and spanish,
                     "changes": fmt.vertical and spanish,
                     "mvp": fmt.vertical and spanish}
@@ -246,7 +247,7 @@ def run_match(profile_id: str, match: Match, *,
                     text = with_elevens(text, match)
                 if read["cards"] or read["changes"]:
                     text = with_events(text, match, cards=read["cards"],
-                                       changes=read["changes"])
+                                       changes=read["changes"], yellows=read["yellows"])
                 if read["closing"]:
                     text = with_closing(text, match)
                 if read["mvp"]:
@@ -287,13 +288,16 @@ def run_match(profile_id: str, match: Match, *,
 
             # First to go: the changes, which stay on screen as cards and cost no
             # LLM call; then the MVP's sentence, whose band stays on the final
-            # card. Then the script is squeezed, below. The elevens are always
-            # read out: FC Cartagena 1-1 Sevilla went out without them, dropped at
-            # 217 s in front of a 142-second script.
+            # card; then the yellow cards, counted on the opening card (a
+            # sending-off is always told). Then the script is squeezed, below.
+            # The elevens are always read out: FC Cartagena 1-1 Sevilla went out
+            # without them, dropped at 217 s in front of a 142-second script.
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["changes"]:
                 _unread("changes", "the changes")
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["mvp"]:
                 _unread("mvp", "the MVP")
+            if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel" and read["yellows"]:
+                _unread("yellows", "the yellow cards")
             if secs > _REEL_MAX_AUDIO_SECS and fmt.key == "reel":
                 on_step("duration", f"Voiceover is {secs:.0f}s — trimming to fit "
                                     f"under 2:59")
