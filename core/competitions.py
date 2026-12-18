@@ -77,12 +77,27 @@ CLUBES_GRANDES = [
 # League or a qualifier belong on this channel at all.
 SELECCION = ["Spain"]
 
+# The clubs of the two players a Spanish audience follows wherever they play:
+# every match of theirs is filmed, in every competition, and nothing else of
+# those leagues. Their CLUBS, checked against ESPN's squads on 18 December 2026 —
+# the line to change if either of them moves.
+CRISTIANO = ["Al Nassr"]
+MESSI = ["Inter Miami"]
+
 # What the channel says about a club whenever it plays: said beside its name in
 # the reel's opening, and written as a sentence of its own in the description.
 # Rōnin FC is Ibai Llanos's club, and he is how most viewers know it.
 CLUB_NOTES = {
     "Rōnin": {"said": "el equipo de Ibai",
               "written": "El Rōnin FC es el equipo de Ibai Llanos."},
+    # Who people search these two clubs by. `tags` go into the video's hashtags:
+    # the first beside the title, the rest after the others (narrator.build_tags).
+    "Al Nassr": {"said": "el equipo de Cristiano Ronaldo",
+                 "written": "El Al Nassr es el equipo de Cristiano Ronaldo.",
+                 "tags": ["#CristianoRonaldo", "#CR7"]},
+    "Inter Miami": {"said": "el equipo de Messi",
+                    "written": "El Inter Miami es el equipo de Leo Messi.",
+                    "tags": ["#Messi", "#InterMiami"]},
 }
 
 
@@ -190,6 +205,21 @@ COMPETITIONS = {
              "espn_slug": "uefa.euro", "teams": SELECCION},
             {"key": "amistosos", "provider": "espn",
              "espn_slug": "fifa.friendly", "teams": SELECCION},
+            # Cristiano Ronaldo's club and Leo Messi's, in every competition they
+            # play. `teams`, not `video_teams`: the rest of those leagues is not
+            # this channel's subject at all.
+            {"key": "alnassr", "provider": "espn", "espn_slug": "ksa.1",
+             "teams": CRISTIANO},
+            {"key": "alnassrcopa", "provider": "espn", "espn_slug": "ksa.kings.cup",
+             "teams": CRISTIANO},
+            {"key": "alnassrasia", "provider": "espn", "espn_slug": "afc.champions",
+             "teams": CRISTIANO},
+            {"key": "intermiami", "provider": "espn", "espn_slug": "usa.1",
+             "teams": MESSI},
+            {"key": "intermiamicup", "provider": "espn",
+             "espn_slug": "concacaf.leagues.cup", "teams": MESSI},
+            {"key": "intermiamiconcacaf", "provider": "espn",
+             "espn_slug": "concacaf.champions", "teams": MESSI},
         ],
         "mode": "latest",
         "scorers": "full",
@@ -429,6 +459,39 @@ COMPETITIONS = {
         "name_es": "Liga MX", "article": "la", "tags": ["#LigaMX"],
         "digest": "matchday", "aliases": ["liga mx"],
     },
+    # The competitions of Cristiano Ronaldo's and Leo Messi's clubs (the legs
+    # above), so their videos carry their own name and hashtag.
+    "saudi": {
+        "label": "Saudi Pro League (Arabia Saudí, temporada actual)",
+        "provider": "espn", "espn_slug": "ksa.1", "mode": "latest", "scorers": "full",
+        "name_es": "Saudi Pro League", "article": "la", "tags": ["#SaudiProLeague"],
+        "digest": "matchday", "aliases": ["saudi pro league"],
+    },
+    "copasaudi": {
+        "label": "Copa del Rey saudí (King's Cup)",
+        "provider": "espn", "espn_slug": "ksa.kings.cup", "mode": "latest", "scorers": "full",
+        "name_es": "Copa del Rey saudí", "article": "la", "tags": ["#KingsCup"],
+        "digest": "matchday", "aliases": ["saudi king's cup", "king's cup"],
+    },
+    "afc": {
+        "label": "AFC Champions League Elite (Asia)",
+        "provider": "espn", "espn_slug": "afc.champions", "mode": "latest", "scorers": "full",
+        "name_es": "Champions asiática", "article": "la", "tags": ["#AFCChampionsLeague"],
+        "digest": "matchday", "aliases": ["afc champions league"],
+    },
+    "leaguescup": {
+        "label": "Leagues Cup (MLS y Liga MX)",
+        "provider": "espn", "espn_slug": "concacaf.leagues.cup", "mode": "latest",
+        "scorers": "full", "name_es": "Leagues Cup", "article": "la",
+        "tags": ["#LeaguesCup"], "digest": "matchday", "aliases": ["leagues cup"],
+    },
+    "concachampions": {
+        "label": "Concacaf Champions Cup",
+        "provider": "espn", "espn_slug": "concacaf.champions", "mode": "latest",
+        "scorers": "full", "name_es": "Concachampions", "article": "la",
+        "tags": ["#Concachampions"], "digest": "matchday",
+        "aliases": ["concacaf champions cup", "concacaf champions"],
+    },
     "mls": {
         "label": "MLS (EE. UU. / Canadá, temporada actual)",
         "provider": "espn", "espn_slug": "usa.1", "mode": "latest", "scorers": "full",
@@ -487,14 +550,17 @@ def resolve(competition: str) -> dict:
         return COMPETITIONS[key]
     low = key.lower()
     if low:
-        for preset in COMPETITIONS.values():
-            # Whole words, not a bare substring: "Copa Amistosa" must not match
-            # the alias "amistoso" and inherit another club's hashtags, and
-            # "Gironina" must not match "ronin". A wrong competition here means
-            # a video published under the wrong tags.
-            if any(re.search(rf"\b{re.escape(a)}\b", low)
-                   for a in preset.get("aliases", [])):
-                return preset
+        # Whole words, not a bare substring: "Copa Amistosa" must not match the
+        # alias "amistoso" and inherit another club's hashtags, and "Gironina"
+        # must not match "ronin". A wrong competition here means a video
+        # published under the wrong tags. And the longest alias that matches
+        # wins: "AFC Champions League Elite" holds "champions league" too, and
+        # would have gone out as UEFA's Champions League.
+        found = [(len(a), preset) for preset in COMPETITIONS.values()
+                 for a in preset.get("aliases", [])
+                 if re.search(rf"\b{re.escape(a)}\b", low)]
+        if found:
+            return max(found, key=lambda f: f[0])[1]
     return _UNKNOWN
 
 

@@ -1143,7 +1143,8 @@ def build_tags(match: Match, *, is_short: bool = True) -> list[str]:
     never show and only dilute the topical signal. The winner goes into the
     third (last visible) slot: '#RealMadrid' lands on the chip a fan sees the
     night their team won. On a draw or unknown score we keep home-then-away
-    order."""
+    order. A club the channel has a note on (core.competitions.CLUB_NOTES) adds
+    the tags its star is searched by: #CristianoRonaldo, #Messi."""
     # Nations in Spanish (#Brasil), clubs under the label fans search
     # (#RealMadrid). Accent-stripped by _hashtag, because YouTube ends a hashtag
     # link at the first non-ASCII char.
@@ -1157,7 +1158,13 @@ def build_tags(match: Match, *, is_short: bool = True) -> list[str]:
     # #Resumen last: the word fans put in front of a match they look for
     # ("resumen barcelona hoy", "resumen cartagena sevilla"), and after the teams
     # so it is not the one that takes their place beside the title.
-    tags = [lead, competitions.tags_for(match.competition)[0]] + team_tags + ["#Resumen"]
+    # A club the channel says something about may bring the tags people search
+    # it by: the first (#CristianoRonaldo, #Messi) right after the lead, so it is
+    # one of the three YouTube shows above the title; the rest at the end.
+    stars = [t for team in (match.home, match.away)
+             for t in competitions.club_note(team).get("tags", [])]
+    tags = ([lead, *stars[:1], competitions.tags_for(match.competition)[0]] + team_tags
+            + ["#Resumen", *stars[1:]])
     # Dedupe preserving order, drop empties.
     seen, out = set(), []
     for t in tags:

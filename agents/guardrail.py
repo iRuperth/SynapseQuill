@@ -608,7 +608,7 @@ def _fact_name_tokens(match: Match) -> set:
     # What the channel says about a club ("el equipo de Ibai Llanos") is ours,
     # written from its config into the opening and the description.
     for team in (match.home, match.away):
-        parts += list(club_note(team).values())
+        parts += [v for v in club_note(team).values() if isinstance(v, str)]
     for ev in [*match.goals, *match.cards]:
         parts += [ev.player, ev.team, getattr(ev, "description", ""),
                   getattr(ev, "reason", "")]
