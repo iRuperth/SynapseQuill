@@ -351,6 +351,9 @@ def run_match(profile_id: str, match: Match, *,
                 secs = _audio_seconds(audio_path)
             result["elevens_read_out"] = read["elevens"] and with_elevens(narration, match) != narration
             result["changes_read_out"] = read["changes"] and bool(match.subs)
+            result["cards_read_out"] = read["cards"] and bool(match.cards)
+            result["yellow_cards_read_out"] = read["cards"] and read["yellows"] and any(
+                c.color == "Yellow" for c in match.cards)
             mvp = mvp_of(match)
             result["mvp"] = mvp.player if mvp else None
             result["mvp_read_out"] = read["mvp"] and mvp is not None

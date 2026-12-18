@@ -277,8 +277,9 @@ def test_the_goodbye_is_the_reels_own_and_a_booking_is_told_once(generate):
 
 def test_a_booking_the_narrator_left_out_is_read_from_the_data(generate, monkeypatch):
     monkeypatch.setitem(globals(), "BODY", "Al 20, gol de Mbappé. Termina 1-0.")
-    _, spoken, _ = generate(125.0, 106.0)
+    result, spoken, _ = generate(125.0, 106.0)
     told = spoken[0]
+    assert result["yellow_cards_read_out"]
     assert told.index("gol de Mbappé") < told.index("Igor Zubeldia") < told.index("Termina 1-0")
     assert "amarilla" in told[told.index("gol de Mbappé"):told.index("Termina 1-0")].lower()
 
@@ -293,6 +294,7 @@ def test_a_voice_that_runs_over_stops_reading_the_yellow_cards_before_any_goal_i
         0, 0, secs=lambda text: 190.0 if "amarilla" in text.lower() else 170.0)
     assert drafts == 1 and result["audio_seconds"] == 170.0
     assert "gol de Mbappé" in spoken[-1] and "amarilla" not in spoken[-1].lower()
+    assert result["cards_read_out"] and not result["yellow_cards_read_out"]
 
 
 def test_a_sending_off_is_told_however_long_the_voice_runs(generate, monkeypatch):
