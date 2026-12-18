@@ -846,57 +846,118 @@ def _plays(slug: str, event_id: str) -> list[dict]:
 # them: a move begins at its restart, so the walk back stops there.
 _BALL_MOVES = {"Pass", "Cross", "Free Kick", "Throw In", "Corner", "Goal Kick", "Kickoff"}
 _RESTARTS = {"Free Kick", "Throw In", "Corner", "Goal Kick", "Kickoff"}
+# The scoring side's own attempts that did not go in. The ball a goal came back
+# off is part of the move: a shot the keeper parried, a header that fell to the
+# scorer.
+_SHOTS = {"Shot On Target", "Shot Blocked", "Shot Off Target", "Shot Hit Woodwork",
+          "Penalty - Saved", "Penalty - Missed", "Penalty - Hit Woodwork"}
+# What the other side does without ending the move: a tackle that missed, a duel
+# in the air, the stop a shot came back off.
+_GOES_ON = {"Attempted tackle", "Aerial", "Save", "Punch"}
+# The most balls of a move that are drawn: past eight the diagram is a tangle,
+# and a reel gives a goal six or seven seconds.
+_MOVE_MOST = 8
+# A goal the move is not drawn for: it starts at the spot or at the free kick.
+_SET_SHOT = ("Penalty", "Goal - Free-kick")
 
 
 def _passer(play: dict) -> str:
-    m = re.match(r"\s*(.+?)\s+\(", play.get("text") or "")
+    """Who played a ball, from "Robert Navarro (Athletic Club) Cross at 8'" or
+    "Attempt missed. Dani Vivian (Athletic Club) header…" — whose label read
+    "ATTEMPT MISSED. DANI VIVIAN" on the pitch."""
+    m = re.match(r"\s*(?:Attempt (?:missed|saved|blocked)\.\s*"
+                 r"|Penalty (?:missed|saved)[.!]\s*(?:Still [^.]*\.\s*)?)?(.+?)\s+\(",
+                 play.get("text") or "")
     return m.group(1) if m else ""
 
 
-def _build_up(plays: list[dict], ai: int, team: str, most: int = 12) -> list[dict]:
-    """The scoring side's whole move up to the assist, earliest first: every
-    pass, cross and restart of the same possession — so a short corner shows
-    the corner kick and a move from the back shows the goalkeeper's first ball.
-    A ball joins only if it ended where the next one began (give or take a
-    carry); the walk stops at the other side's touch, at the restart or corner
-    that started the move, or after `most` balls."""
-    chain = [plays[ai]]
-    j = ai - 1
-    while j >= 0 and len(chain) < most and ai - j <= 40:
+def _lofted(q: dict) -> bool:
+    """A ball played through the air into the box: a cross, a corner, or a free
+    kick sent in from distance (ESPN files that one as a "Free Kick", and the
+    assist of Bil Nsongo's header for Deportivo was drawn along the grass)."""
+    if q["type"] in ("Cross", "Corner"):
+        return True
+    if q["type"] != "Free Kick":
+        return False
+    x2, y2 = q["fieldPosition2X"], q["fieldPosition2Y"]
+    reach = math.dist((q["fieldPositionX"], q["fieldPositionY"]), (x2, y2))
+    return reach > 20 and x2 >= 83 and 21 <= y2 <= 79
+
+
+def _walk_back(plays: list[dict], head: int, team: str, *, with_head: bool,
+               most: int = 12) -> list[int]:
+    """The scoring side's move leading to plays[head], as indexes, earliest
+    first: every pass, cross, restart and attempt of the same possession — so a
+    short corner shows the corner kick, a move from the back the goalkeeper's
+    first ball, and a rebound the shot it came back off. A ball joins only if it
+    ended where the next one began (give or take a carry); the walk stops at the
+    other side's touch, at the restart or corner that started the move, or after
+    `most` balls. `with_head` puts plays[head] itself last (the assist); without
+    it the head is the goal."""
+    chain = [head] if with_head else []
+    at = plays[head]
+    j = head - 1
+    while j >= 0 and len(chain) < most and head - j <= 45:
         q = plays[j]
         if q["scoring"] or q["type"] == "Corner Awarded":
             break
         if team and q.get("team") and q["team"] != team:
-            break
-        if q["type"] in _BALL_MOVES and q["fieldPosition2X"] is not None:
-            head = chain[0]
+            if q["type"] not in _GOES_ON:
+                break
+        elif (q["type"] in _BALL_MOVES or q["type"] in _SHOTS) \
+                and q["fieldPosition2X"] is not None and q["fieldPositionX"] is not None:
             gap = math.dist((q["fieldPosition2X"], q["fieldPosition2Y"]),
-                            (head["fieldPositionX"], head["fieldPositionY"]))
+                            (at["fieldPositionX"], at["fieldPositionY"]))
             if gap > 30:
                 break
-            chain.insert(0, q)
+            chain.insert(0, j)
+            at = q
             if q["type"] in _RESTARTS:
                 break
         j -= 1          # a take-on or a touch by the same side is stepped over
-    return [{"from": (q["fieldPositionX"], q["fieldPositionY"]),
-             "to": (q["fieldPosition2X"], q["fieldPosition2Y"]),
-             "cross": q["type"] == "Cross", "by": _passer(q)} for q in chain]
+    return chain
+
+
+def _folded(name: str) -> set[str]:
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    return {w for w in re.split(r"[^a-z0-9]+", plain.lower()) if w}
+
+
+_SCORER = re.compile(r"(?:Goal!.*?\d\.\s+|Own Goal by\s+)([^().,]+?)\s*(?:\(|,)")
+
+
+def _scoring_play(plays: list[dict], candidates: list[int], player: str) -> int | None:
+    """Which scoring play is this goal: the first one not yet taken that names
+    its scorer first. The summary and the play-by-play do not always spell a
+    man alike — "Raúl Martínez Moreno" scored for Mirandés and the commentary
+    has "Raúl Martínez" — so a name made of the other's words is the same man;
+    being named as the ASSISTER of a goal is not scoring it."""
+    want = _folded(player)
+    for i in candidates:
+        m = _SCORER.search(plays[i]["text"] or "")
+        said = _folded(m.group(1)) if m else set()
+        if said and want and (said <= want or want <= said):
+            return i
+    # No readable scorer in the text: the name anywhere in it, as before.
+    return next((i for i in candidates if player and player in (plays[i]["text"] or "")), None)
 
 
 def goal_geometry(match: Match, slug: str) -> dict[int, dict]:
     """Where each goal of `match` was struck from, where it crossed the line
-    and, when assisted, the move that led to it — keyed by index into
-    match.goals:
+    and the move that led to it — keyed by index into match.goals:
 
         {"shot": (X, Y), "mouth": (Y, Z) | None, "volley": bool,
-         "build": [{"from": (X, Y), "to": (X, Y), "cross": bool, "by": name}],
+         "build": [{"from": (X, Y), "to": (X, Y), "cross": bool, "shot": bool, "by": name}],
          "assist": ((X1, Y1), (X2, Y2)) | None, "cross": bool}
 
-    "build" ends with the assist (the assister's last pass or cross before the
-    goal) and starts with the passes that fed it; "assist"/"cross" repeat its
-    last ball. Only what the play-by-play shows is given, so nothing is drawn
-    on a guess. Own goals are left out (their coordinates belong to the other
-    side). {} when the play-by-play cannot be had.
+    "build" is the scoring side's possession up to the goal, earliest first: the
+    passes that fed it, the assist, and any attempt of its own the ball came
+    back off ("shot": a parried shot, a header that fell to the scorer).
+    "assist"/"cross" repeat the assister's last ball. Only what the play-by-play
+    shows is given, so nothing is drawn on a guess. Own goals are left out (their
+    coordinates belong to the other side). {} when the play-by-play cannot be
+    had.
     """
     event_id = str(match.fixture_id).rsplit("-", 1)[-1]
     try:
@@ -907,12 +968,14 @@ def goal_geometry(match: Match, slug: str) -> dict[int, dict]:
     used: set[int] = set()
     out: dict[int, dict] = {}
     for gi, g in enumerate(match.goals):
-        if "own" in (g.kind or "").lower() or not g.player:
+        if not g.player:
             continue
-        idx = next((i for i in scoring if i not in used and g.player in plays[i]["text"]), None)
+        idx = _scoring_play(plays, [i for i in scoring if i not in used], g.player)
         if idx is None:
             continue
         used.add(idx)
+        if "own" in (g.kind or "").lower():
+            continue
         p = plays[idx]
         if p["fieldPositionX"] is None or p["fieldPositionY"] is None:
             continue
@@ -921,16 +984,31 @@ def goal_geometry(match: Match, slug: str) -> dict[int, dict]:
                          if p["goalPositionY"] else None),
                "volley": p["type"].endswith("Volley"), "build": [], "assist": None,
                "cross": False}
-        if len(p["ids"]) > 1 and p["ids"][1]:
-            for ai in range(idx - 1, max(-1, idx - 13), -1):
+        team = p.get("team", "")
+        chain = [] if p["type"].startswith(_SET_SHOT) else \
+            _walk_back(plays, idx, team, with_head=False, most=_MOVE_MOST)
+        assister = p["ids"][1] if len(p["ids"]) > 1 else ""
+        if assister:
+            # The assist is the assister's last ball before the goal. When the
+            # walk back from the goal did not reach it — the other side got a
+            # touch in between — the move is walked back from the assist.
+            ai = None
+            for i in range(idx - 1, max(-1, idx - 13), -1):
+                if plays[i]["scoring"]:
+                    break
+                if plays[i]["ids"][:1] == [assister] and plays[i]["fieldPosition2X"] is not None:
+                    ai = i
+                    break
+            if ai is not None and ai not in chain:
+                chain = _walk_back(plays, ai, team, with_head=True, most=_MOVE_MOST)
+            if ai is not None:
                 q = plays[ai]
-                if q["scoring"]:
-                    break
-                if q["ids"][:1] == [p["ids"][1]] and q["fieldPosition2X"] is not None:
-                    geo["build"] = _build_up(plays, ai, p.get("team", ""))
-                    geo["assist"] = ((q["fieldPositionX"], q["fieldPositionY"]),
-                                     (q["fieldPosition2X"], q["fieldPosition2Y"]))
-                    geo["cross"] = q["type"] == "Cross"
-                    break
+                geo["assist"] = ((q["fieldPositionX"], q["fieldPositionY"]),
+                                 (q["fieldPosition2X"], q["fieldPosition2Y"]))
+                geo["cross"] = _lofted(q)
+        geo["build"] = [{"from": (q["fieldPositionX"], q["fieldPositionY"]),
+                         "to": (q["fieldPosition2X"], q["fieldPosition2Y"]),
+                         "cross": _lofted(q), "shot": q["type"] in _SHOTS, "by": _passer(q)}
+                        for q in (plays[i] for i in chain)]
         out[gi] = geo
     return out

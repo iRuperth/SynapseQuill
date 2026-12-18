@@ -27,12 +27,13 @@ from .match_monitor import Card, Match
 from .scene_timeline import events_in_order, minute_key
 
 # A minute as the narration states it: "al minuto 42", "en el 66", "al 90+2", "a
-# los 12 minutos". A score ("pone el 0-2", "el 2 a 0") or a share ("el 66 %") is
-# not one.
+# los 12 minutos", "a los 66". A score ("pone el 0-2", "el 2 a 0"), a share ("el
+# 66 %") or a count of something else ("a los 11 metros") is not one.
 _MINUTE = re.compile(
     r"\b(?:minuto|al|el|del)\s+(\d{1,3})(?:\s*\+\s*(\d{1,2}))?"
     r"(?!\s*(?:[-–:]\s*\d|a\s+\d|%|por ciento))\b"
-    r"|\ba\s+los\s+(\d{1,3})\s+minutos\b", re.IGNORECASE)
+    r"|\ba\s+los\s+(\d{1,3})\b(?!\s*(?:[-–:]\s*\d|%|metros|puntos|años|goles|hombres|"
+    r"jugadores|segundos))", re.IGNORECASE)
 # How the closing that crowns the match opens: "Y termina 0-3…", "Final: …".
 _CLOSING = re.compile(r"\b(?:termin|acab)\w*|\bpitido final\b|\bse cierra\b|\bfinal\b",
                       re.IGNORECASE)

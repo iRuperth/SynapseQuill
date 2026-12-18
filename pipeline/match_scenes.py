@@ -650,6 +650,7 @@ class _Pass:
     b: tuple[float, float]                      # where it was received
     cross: bool = False
     by: str = ""                                # who played it
+    shot: bool = False                          # an attempt the goal came back off
 
 
 @dataclass
@@ -693,7 +694,7 @@ def _shot_spec(play: goal_play.GoalPlay, geo: dict | None) -> _Shot | None:
         else:
             return None
         passes = [_Pass(_world(*b["from"]), _world(*b["to"]), b.get("cross", False),
-                        b.get("by", "")) for b in geo.get("build") or []]
+                        b.get("by", ""), b.get("shot", False)) for b in geo.get("build") or []]
         return _Shot(start=_world(*geo["shot"]), target=(u, v), zone=play.origin,
                      head=head, volley=bool(geo.get("volley")), passes=passes)
     if play.drawable:
@@ -726,7 +727,7 @@ def _points(shot: _Shot) -> list[tuple[float, float]]:
 @dataclass
 class _Leg:
     """One stretch of the ball's journey, animated in turn."""
-    kind: str                                   # pass | carry | shot
+    kind: str                                   # pass | attempt | carry | shot
     at: object                                  # s in 0..1 -> (x, y, z)
     dur: float
     by: str = ""
@@ -734,7 +735,8 @@ class _Leg:
 
 def _legs(shot: _Shot) -> list[_Leg]:
     """The move as consecutive legs: each pass (a carry where the receiver ran
-    with it before the next ball), then the shot."""
+    with it before the next ball), any attempt the ball came back off, then the
+    shot."""
     gh = 2.44 * _Pitch.GOAL_Z
     head_z = 1.9 * _Pitch.GOAL_Z
     z0 = head_z if shot.head else (0.9 * _Pitch.GOAL_Z if shot.volley else 0.25)
@@ -751,14 +753,23 @@ def _legs(shot: _Shot) -> list[_Leg]:
         if legs:
             prev = legs[-1].at(1.0)[:2]
             if math.dist(prev, p.a) > 2.5:
-                legs.append(_Leg("carry", line(prev, p.a), 0.35))
-        z_end = z0 if n == len(shot.passes) - 1 else 0.2
+                # The ball coming back out after a stop is quicker than a run.
+                legs.append(_Leg("carry", line(prev, p.a),
+                                 0.25 if legs[-1].kind == "attempt" else 0.35))
+        last = n == len(shot.passes) - 1
+        if p.shot:
+            # Stopped on its way: it ends at the keeper's hands or a defender's
+            # leg, not in the net.
+            legs.append(_Leg("attempt", arc(p.a, p.b, 0.25, 0.35 * gh, 0.08 * gh), 0.5, p.by))
+            continue
+        z_end = z0 if last else 0.2
         reach = math.dist(p.a, p.b)
         lift = 0.55 * gh if p.cross else (0.4 * gh if reach > 25 else 0.05 * gh)
         legs.append(_Leg("pass", arc(p.a, p.b, 0.2, z_end, lift),
                          0.8 if p.cross else (0.75 if reach > 25 else 0.6), p.by))
     if legs and math.dist(legs[-1].at(1.0)[:2], shot.start) > 2.5:
-        legs.append(_Leg("carry", line(legs[-1].at(1.0)[:2], shot.start), 0.55))
+        legs.append(_Leg("carry", line(legs[-1].at(1.0)[:2], shot.start),
+                         0.3 if legs[-1].kind == "attempt" else 0.55))
 
     tx, tz = shot.target[0] * 3.66 * _Pitch.GOAL_X * 0.92, shot.target[1] * gh
     sx0, sy0 = shot.start
@@ -772,36 +783,60 @@ def _legs(shot: _Shot) -> list[_Leg]:
     return legs
 
 
+# The longest a player keeps the ball between two balls of a move, and the
+# longest it waits at the scorer's feet for the shout.
+_HOLD, _WAIT = 0.8, 1.5
+
+
 def _schedule(legs: list[_Leg], lead: float, pass_at: float | None
               ) -> tuple[list[float], list[float]]:
     """When each leg starts and how long it lasts, in seconds relative to the
-    impact. The move fills the scene's run-up — stretched a little when short,
-    squeezed when long — and ends as the shot lands; when the voice names the
-    assister (`pass_at`) the assist leaves his foot then, the balls before it
-    packed in ahead and the ball waiting at the scorer's feet after."""
+    impact. The move fills the scene's run-up and ends as the shot lands:
+    squeezed when it is long, and when it is short each player keeps the ball
+    for a moment before playing it, so the eye can follow it from foot to foot
+    — played back to back in the last second, the rest of the run-up showed a
+    ball that did not move.
+
+    When the voice names the assister (`pass_at`) the assist leaves his foot
+    then — moved up with the balls before it, or held a moment — unless that
+    would leave the ball waiting more than a second and a half for the shout: a
+    pass named at the start of a long sentence is held back until the shot is
+    near."""
     room = max(0.6, lead - 0.4)
     total = sum(leg.dur for leg in legs)
     k = min(1.25, max(0.3, room / total))
     durs = [leg.dur * k for leg in legs]
-    starts, t = [], 0.0
-    for d in reversed(durs):
-        t -= d
-        starts.insert(0, t)
-    passes = [i for i, leg in enumerate(legs) if leg.kind == "pass"]
-    if pass_at is None or not passes:
-        return starts, durs
-    ia = passes[-1]
-    if pass_at >= starts[ia] or (ia + 1 < len(legs) and pass_at + durs[ia] > starts[ia + 1]):
-        return starts, durs
-    earliest = -(lead - 0.35)
-    before = sum(durs[:ia])
-    squeeze = min(1.0, max(0.2, (pass_at - earliest) / before)) if before else 1.0
-    t = pass_at
-    starts[ia] = pass_at
-    for i in range(ia - 1, -1, -1):
-        durs[i] *= squeeze
+    # A run with the ball follows the pass it received at once; every other leg
+    # starts with a player on the ball.
+    held = [i for i, leg in enumerate(legs) if i and leg.kind != "carry"]
+    hold = min(_HOLD, max(0.0, room - sum(durs)) / len(held)) if held else 0.0
+    starts, t = [0.0] * len(legs), 0.0
+    for i in range(len(legs) - 1, -1, -1):
         t -= durs[i]
         starts[i] = t
+        if i in held:
+            t -= hold
+    balls = [i for i, leg in enumerate(legs) if leg.kind in ("pass", "attempt")]
+    if pass_at is None or not balls:
+        return starts, durs
+    ia = balls[-1]
+    after = starts[ia + 1] if ia + 1 < len(legs) else 0.0
+    want = max(pass_at, after - durs[ia] - _WAIT)
+    if want >= starts[ia]:
+        # Named a little later than it would be played: it waits for the name,
+        # as long as it still arrives before what follows.
+        starts[ia] = max(starts[ia], min(want, after - durs[ia]))
+        return starts, durs
+    # The balls before the assist move up with it, squeezed if the scene has
+    # not been open that long.
+    earliest = -(lead - 0.35)
+    span = starts[ia] - starts[0]
+    squeeze = min(1.0, max(0.2, (want - earliest) / span)) if span > 0 else 1.0
+    was = starts[ia]
+    for i in range(ia):
+        starts[i] = want - (was - starts[i]) * squeeze
+        durs[i] *= squeeze
+    starts[ia] = want
     return starts, durs
 
 
@@ -810,7 +845,14 @@ def _draw_shot(base: Image.Image, pitch: _Pitch, shot: _Shot, accent, lt: float,
                labels: set[int], zone: bool = True) -> None:
     """The move and the shot on top of a pitch view. `lt` is the time since the
     scene began and `it` the time relative to the impact; `labels` are the legs
-    whose passer is named (the rest get their ring only)."""
+    whose passer is named (the rest get their ring only).
+
+    Every ball is a line from the foot that played it to where it was received,
+    with an arrowhead, and stays drawn once played, so the whole move can be
+    read back at the moment of the goal: a row of faint dots, as it was, could
+    not be told from the grass. A run with the ball is a dashed line, an attempt
+    that was stopped ends in a cross, and each ball carries its number in the
+    move."""
     layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     appear = _out(_p(lt, 0.15, 0.45))
@@ -837,49 +879,109 @@ def _draw_shot(base: Image.Image, pitch: _Pitch, shot: _Shot, accent, lt: float,
     def ease(q):
         return q * q * (3 - 2 * q)
 
-    def trail(at, upto, r_scale, alpha_lo, alpha_hi, every=1):
-        steps = 26
-        for i in range(1, steps + 1, every):
+    def path(at, upto, steps=26):
+        """The leg up to `upto`, as screen points; the part outside the view is
+        left out."""
+        out = []
+        for i in range(steps + 1):
             x, y, z = at(upto * i / steps)
-            if not visible(x, y):
-                continue
-            px, py = pitch(x, y, z)
-            r = max(2.5, pitch.scale(y) * r_scale)
-            d.ellipse([px - r, py - r, px + r, py + r],
-                      fill=(255, 255, 255, int(alpha_lo + (alpha_hi - alpha_lo) * i / steps)))
+            if visible(x, y):
+                out.append(pitch(x, y, z))
+        return out
 
-    style = {"pass": (0.13, 50, 150, 2), "carry": (0.09, 60, 130, 2), "shot": (0.16, 70, 220, 1)}
+    def thick(at, s, k):
+        return max(5, int(round(pitch.scale(at(s)[1]) * k)))
+
+    def head(pts, size, fill):
+        """An arrowhead at the end of a path, pointing the way it was going."""
+        (x1, y1), (x0, y0) = pts[-1], pts[max(0, len(pts) - 4)]
+        n = math.hypot(x1 - x0, y1 - y0)
+        if n < 1:
+            return
+        ux, uy = (x1 - x0) / n, (y1 - y0) / n
+        bx, by = x1 - ux * size * 1.5, y1 - uy * size * 1.5
+        d.polygon([(x1 + ux * size * 0.4, y1 + uy * size * 0.4),
+                   (bx - uy * size, by + ux * size), (bx + uy * size, by - ux * size)],
+                  fill=fill)
+
     for leg, t0, dur in zip(legs, starts, durs, strict=True):
         q = ease(_p(it, t0, dur))
-        if q > 0:
-            r_scale, lo, hi, every = style[leg.kind]
-            trail(leg.at, q, r_scale, lo, hi, every)
-
-    # Who played each ball: a ring where it was played, named beside it (at
-    # the frame's edge when it came from beyond the view).
-    pop = _back(_p(lt, 0.2, 0.35))
-    for i, leg in enumerate(legs):
-        if leg.kind != "pass":
+        if q <= 0:
             continue
+        pts = path(leg.at, q)
+        if len(pts) < 2:
+            continue
+        live = q < 1                 # the ball is on this leg right now
+        if leg.kind == "carry":
+            for k in range(0, len(pts) - 1, 2):
+                d.line(pts[k:k + 2], fill=(255, 255, 255, 175), width=4)
+            continue
+        w = thick(leg.at, q, 0.42 if leg.kind == "shot" else 0.3)
+        alpha = 255 if live or leg.kind == "shot" else 205
+        d.line(pts, fill=(*INK, 150), width=w + 4, joint="curve")
+        d.line(pts, fill=(255, 255, 255, alpha), width=w, joint="curve")
+        if not live and leg.kind != "shot":
+            if leg.kind == "attempt":
+                # Stopped: a cross where the ball was blocked or saved.
+                (x1, y1), r = pts[-1], w * 1.9
+                for dx in (-1, 1):
+                    d.line([(x1 - r, y1 - r * dx), (x1 + r, y1 + r * dx)], fill=(*INK, 200),
+                           width=w + 3)
+                    d.line([(x1 - r, y1 - r * dx), (x1 + r, y1 + r * dx)], fill=(*RED, 255),
+                           width=max(3, w - 1))
+            else:
+                head(pts, w * 2.1, (255, 255, 255, 255))
+
+    # Who played each ball: a ring where it was played, with its number in the
+    # move, and his name beside it (at the frame's edge when it came from
+    # beyond the view). A name that would land on another is put under its ring
+    # instead, or to one side.
+    pop = _back(_p(lt, 0.2, 0.35))
+    balls = [i for i, leg in enumerate(legs) if leg.kind in ("pass", "attempt")]
+    placed: list[tuple[float, float, float, float]] = []
+
+    # The camera pushes in on the goal by up to a tenth, so what is written near
+    # an edge is written inside it by that much.
+    edge = base.width * 0.06
+
+    def clear(box):
+        return (box[0] >= edge and box[2] <= base.width - edge and box[1] >= 2
+                and box[3] <= base.height - 2
+                and not any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3]
+                            for o in placed))
+
+    for order, i in enumerate(balls, 1):
+        leg = legs[i]
         ax, ay, _ = leg.at(0.0)
         if not visible(ax, ay) and i not in labels:
             continue
         label = _text_sprite(_short_name(leg.by, 12).upper(), "cond", 28, WHITE,
                              stroke=3, stroke_fill=INK) if leg.by and i in labels else None
+        pr = 0.0
         if visible(ax, ay):
             px, py = pitch(ax, ay)
-            pr = max(9, pitch.scale(ay) * 0.5) * pop
+            pr = max(13, pitch.scale(ay) * 0.6) * pop
             if pr > 0.5:
                 d.ellipse([px - pr, py - pr, px + pr, py + pr], fill=(*INK, 255),
                           outline=accent, width=4)
-            ly = py - pr - (label.height / 2 + 2 if label is not None else 0)
+                if len(balls) >= 3 and pr >= 10:
+                    num = _text_sprite(str(order), "cond", max(16, int(pr * 1.25)), WHITE)
+                    _blit(layer, num, px, py + 1)
         else:
             s_in = next((k / 40 for k in range(41) if visible(*leg.at(k / 40)[:2])), 1.0)
             px, py = pitch(*leg.at(s_in))
-            ly = min(py, base.height - 22) - 16
-        if label is not None and pop > 0.9:
-            lx = min(max(px, label.width / 2 + 4), base.width - label.width / 2 - 4)
-            _blit(layer, label, lx, ly)
+            py = min(py, base.height - 22) - 16
+        if label is None or pop <= 0.9:
+            continue
+        lw, lh = label.width, label.height
+        lx = min(max(px, lw / 2 + edge), base.width - lw / 2 - edge)
+        spots = [(lx, py - pr - lh / 2 - 2), (lx, py + pr + lh / 2 + 2),
+                 (px + pr + lw / 2 + 6, py), (px - pr - lw / 2 - 6, py),
+                 (lx, py - pr - lh * 1.5 - 2), (lx, py + pr + lh * 1.5 + 2)]
+        boxes = [(x - lw / 2, y - lh / 2 + 4, x + lw / 2, y + lh / 2 - 4) for x, y in spots]
+        k = next((n for n, box in enumerate(boxes) if clear(box)), 0)
+        placed.append(boxes[k])
+        _blit(layer, label, *spots[k])
     sx0, sy0 = shot.start
     if visible(sx0, sy0):
         px, py = pitch(sx0, sy0)
@@ -1908,8 +2010,9 @@ class ReelRenderer:
                                  None if sc.pass_at is None else sc.pass_at - sc.impact)
         attack, full, cut = self._views(sc, shot, legs, (box[2] - box[0], box[3] - box[1]))
         passes = [i for i, leg in enumerate(legs) if leg.kind == "pass"]
+        balls = [i for i, leg in enumerate(legs) if leg.kind in ("pass", "attempt")]
         named, last = set(), []
-        for i in reversed(passes):
+        for i in reversed(balls):
             if legs[i].by not in named and len(last) < 4:
                 named.add(legs[i].by)
                 last.append(i)
@@ -1934,7 +2037,7 @@ class ReelRenderer:
         punch = 0.07 * math.sin(math.pi * _p(it, 0.0, 0.5)) if it >= 0 else 0.0
         near = render(attack, set(last), 1.0 + push + punch, goal_mouth, True)
         if full is not None and it < t_cut + 0.45:
-            first = {passes[0]} | ({cut} if cut in passes else set())
+            first = {balls[0]} | ({cut} if cut in balls else set())
             q = _p(it, t_cut - 0.05, 0.5)
             fpitch = full[1]
             focus = fpitch(0, attack[1].ymax / 2)
