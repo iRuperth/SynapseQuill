@@ -42,7 +42,7 @@ from .formations import shapes_of, spots
 from .lineups import Change, formation_label, keeper_of, sides_known
 from .match_monitor import Card, Goal, Lineup, Match, MissedPenalty
 from .mvp import mvp_of, why_shown
-from .scene_timeline import Scene, events_in_order, minute_num
+from .scene_timeline import Scene, events_in_order, minute_num, soft_cut
 from .scoreline import credited_side, running_scores, side_of
 
 _LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "logos" / "f88tball-tight.png"
@@ -71,6 +71,10 @@ _BUG_TOP, _BUG_H = 0.110, 0.044
 _HEAD_Y, _NAME_Y, _TEAM_Y = 0.205, 0.262, 0.296
 _PANEL_TOP, _PANEL_BOTTOM = 0.318, 0.603
 # The MVP's band at the foot of the final card, under the statistics.
+# How long a scene takes to leave, in seconds; and the scenes that carry the
+# running score.
+_EXIT = 0.18
+_SCORED = ("goal", "card", "sub", "miss", "woodwork")
 _MVP_H = 0.071
 # A goal's panel runs closer to the captions (their glyphs start near 0.645):
 # every pixel of it goes to the pitch, the part people look at.
@@ -1184,6 +1188,7 @@ class ReelRenderer:
         r = np.sqrt(((xx - width / 2) / (width / 2)) ** 2 + ((yy - height / 2) / (height / 2)) ** 2)
         self._edges = np.clip((r - 0.55) / 0.6, 0.0, 1.0) ** 1.6
         self._settled: tuple[int, Image.Image] | None = None
+        self._steady = False        # the running score is already up (see make_frame)
         self._follow_y = self.Y(0.56)
         self._pitch_cache: dict[int | str, tuple] = {}
 
@@ -1327,8 +1332,25 @@ class ReelRenderer:
             frame = self._bokeh.frame(t, dx, dy)
         else:
             frame = self._crowd_frame(t, dx, dy)
+        # The running score stays put from one scene of the match to the next:
+        # it does not slide in again on every booking and every change.
+        self._steady = i > 0 and sc.kind in _SCORED and self.scenes[i - 1].kind in _SCORED
         overlay = self._overlay(i, sc, t)
-        frame.paste(overlay, (int(dx * 0.5), int(dy * 0.5)), overlay)
+        # A scene leaves before the next arrives: it fades in its last instants,
+        # so the cut is not one picture replaced by another.
+        leaving = _p(t, sc.end - _EXIT, _EXIT) if i < len(self.scenes) - 1 else 0.0
+        if leaving > 0:
+            keep = 1 - 0.85 * leaving * leaving
+            mask = overlay.getchannel("A").point(lambda a: int(a * keep))
+            frame.paste(overlay, (int(dx * 0.5), int(dy * 0.5)), mask)
+            if sc.kind in _SCORED and self.scenes[i + 1].kind in _SCORED:
+                self._steady = True
+                bug = Image.new("RGBA", frame.size, (0, 0, 0, 0))
+                landed = sc.kind == "goal" and sc.impact is not None and t >= sc.impact
+                self._scorebug(bug, sc.score_after if landed else sc.score_before, 9.0)
+                frame.paste(bug, (int(dx * 0.5), int(dy * 0.5)), bug)
+        else:
+            frame.paste(overlay, (int(dx * 0.5), int(dy * 0.5)), overlay)
         self._live(frame, sc, t)
         self._wipe(frame, i, t)
         return self._finish(frame, t)
@@ -1383,7 +1405,7 @@ class ReelRenderer:
         """The brand's colours sweep across as a scene changes: a wide gold
         band and a thin white one behind it. Team colours stay on the scenes
         themselves; the cut between them belongs to the channel."""
-        if i == 0:
+        if i == 0 or soft_cut(self.scenes[i - 1], self.scenes[i]):
             return
         q = _p(t, self.scenes[i].start, 0.3)
         if not 0 < q < 1:
@@ -1471,7 +1493,7 @@ class ReelRenderer:
         W = self.W
         w, h = int(W * 0.86), self.Y(_BUG_H)
         y = self.Y(_BUG_TOP)
-        slide = _out(_p(lt, 0.0, 0.35))
+        slide = 1.0 if self._steady else _out(_p(lt, 0.0, 0.35))
         cy = y + h / 2 - (1 - slide) * h * 0.6
         bug = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         d = ImageDraw.Draw(bug)

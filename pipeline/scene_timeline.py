@@ -112,6 +112,16 @@ _CTA_WORDS = {"siguenos", "suscribete", "suscribanse", "like", "comentarios",
               "cuentanos", "cuentenos"}
 
 
+def soft_cut(before: Scene, after: Scene) -> bool:
+    """Whether one scene gives way to the next quietly: a change after a change,
+    a booking after a booking. Six changes in a row were six gold sweeps and six
+    whooshes in twenty seconds; the sweep is kept for when the reel moves on to
+    something else."""
+    if before.kind != after.kind or before.kind not in ("sub", "card"):
+        return False
+    return before.kind == "sub" or "Red" not in (before.event.color, after.event.color)
+
+
 def _tok(text: str) -> str:
     """'¡Yamal!' -> 'yamal'; accents and punctuation folded away."""
     folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()

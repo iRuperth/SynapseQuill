@@ -251,9 +251,11 @@ def _sfx_cues(scenes) -> list[tuple[float, str]]:
     recording is installed) on each goal, a thud on a red card and on a penalty
     that is stopped or hits the woodwork, and the final whistle as the result is
     read out."""
+    from .scene_timeline import soft_cut
     cues = [(0.02, "whistle"), (0.12, "impact")]
-    for sc in scenes[1:]:
-        cues.append((max(0.0, sc.start - 0.05), "whoosh"))
+    for before, sc in zip(scenes, scenes[1:], strict=False):
+        if not soft_cut(before, sc):
+            cues.append((max(0.0, sc.start - 0.05), "whoosh"))
         if sc.kind == "goal" and sc.impact is not None:
             cues += [(sc.impact, "impact"), (sc.impact, "crowd")]
         elif sc.kind == "card" and sc.event.color == "Red":
