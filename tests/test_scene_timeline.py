@@ -97,11 +97,15 @@ def test_an_event_the_voice_never_names_keeps_its_place():
 
 
 def test_events_follow_the_narrators_order():
-    """Goals before cards at the same minute, stoppage time with its half."""
+    """Goals before cards at the same minute, stoppage time with its half and
+    after the minute it adds to: Girona 0-3 Alavés was told "al 45+2, ¡GOOOL!…
+    al 45, amarilla", a booking that came before the goal."""
     g = Goal("A", "Barcelona", "45+2", "Normal Goal")
     c1 = Card("B", "Levante", "45", "Yellow")
     c2 = Card("C", "Levante", "46", "Yellow")
-    assert [e.player for _, e in events_in_order(_match([g], [c2, c1], hg=1))] == ["A", "B", "C"]
+    c3 = Card("D", "Levante", "45+2", "Yellow")
+    assert [e.player for _, e in events_in_order(_match([g], [c2, c3, c1], hg=1))] == [
+        "B", "A", "D", "C"]
 
 
 def test_no_words_at_all_still_gives_a_whole_reel():
@@ -194,3 +198,102 @@ def test_an_assist_mention_never_starts_the_assisters_own_goal():
     assert s_scene.impact == shout[0] and g_scene.impact == shout[1]
     assert subs[2]["start"] - 0.3 <= s_scene.start and s_scene.pass_at >= subs[2]["start"]
     assert g_scene.start >= subs[3]["start"] - 0.3
+
+
+# ── a reel told one goal after another ──────────────────────────────────
+def _kokoro(*sentences, rate=17.5):
+    """Sentence cues the way Kokoro gives them: no word timings, 80 ms apart."""
+    out, t = [], 0.0
+    for s in sentences:
+        out.append({"start": t, "end": t + len(s) / rate, "text": s})
+        t = out[-1]["end"] + 0.08
+    return out, t
+
+
+GERENA = Goal("Beñat Gerenabarrena", "Athletic Club", "8", "Normal Goal")
+NAVARRO = Goal("Robert Navarro", "Athletic Club", "28", "Normal Goal")
+NICO = Goal("Nico Williams", "Athletic Club", "33", "Normal Goal")
+THREE = ("Al minuto 8 Beñat Gerenabarrena remata con la derecha desde el área pequeña y manda "
+         "el balón al ángulo alto de la portería, ¡GOOOL!",
+         "Al minuto 28 Robert Navarro dispara con la derecha, eleva el balón al ángulo alto y "
+         "anota, ¡GOOOL!",
+         "Al minuto 33 Nico Williams define con la derecha desde el centro del área, ¡GOOOL!",
+         "Y termina 0-3.", "¿Qué tal? Suscríbete.")
+
+
+def _athletic(goals=(GERENA, NAVARRO, NICO), **kw):
+    return Match(1, "FT", "Granada", "Athletic Club", 0, len(goals), goals=list(goals), **kw)
+
+
+def test_a_goal_does_not_land_on_the_shout_of_the_goal_before():
+    """Granada 0-6 Athletic Club: every sentence ended "¡GOOOL!" and the next
+    began "Al minuto 28 Robert Navarro…", so the shout sat within five words of
+    the next scorer's name and was taken for his. Navarro's ball went in on
+    Gerenabarrena's shout, and Gerenabarrena's scene was cut a second before it."""
+    cues, total = _kokoro("Resumen del partido entre el Granada y el Athletic Club.", *THREE)
+    goals = [s for s in build(_athletic(), cues, total) if s.kind == "goal"]
+    assert [g.event.player for g in goals] == ["Beñat Gerenabarrena", "Robert Navarro",
+                                               "Nico Williams"]
+    for goal, cue in zip(goals, cues[1:], strict=False):
+        # It opens with its sentence, once the goal before has been seen going in.
+        assert cue["start"] - 0.3 <= goal.start <= cue["start"] + 0.8
+        assert cue["end"] - 0.7 <= goal.impact <= cue["end"]      # its own shout
+
+
+def test_a_shout_before_the_name_is_still_that_goals():
+    cues, total = _kokoro("Resumen del partido entre el Granada y el Athletic Club.",
+                          "Al 8, ¡GOOOL de Beñat Gerenabarrena!", "Poco después llega otro.",
+                          "Al 28, ¡GOOOL de Robert Navarro, que la clava!", "Y termina 0-2.",
+                          "Suscríbete.")
+    goals = [s for s in build(_athletic((GERENA, NAVARRO)), cues, total) if s.kind == "goal"]
+    assert cues[1]["start"] <= goals[0].impact <= cues[1]["end"]
+    assert cues[3]["start"] <= goals[1].impact <= cues[3]["end"]
+
+
+def test_a_goal_is_seen_going_in_before_the_next_scene_sweeps_in():
+    """The shout closes its sentence and the next one opens a breath later: the
+    goal had half a second on screen after the ball went in."""
+    card = Card("Mikel Jauregizar", "Athletic Club", "20", "Yellow")
+    cues, total = _kokoro("Resumen del partido entre el Granada y el Athletic Club.", THREE[0],
+                          "Al 20, amarilla para Mikel Jauregizar por una falta.", *THREE[1:])
+    scenes = build(_athletic(cards=[card]), cues, total)
+    first, booking = scenes[1], scenes[2]
+    assert (first.kind, booking.kind) == ("goal", "card")
+    assert booking.start - first.impact >= 1.19
+    assert booking.end - booking.start >= 1.2
+
+
+def test_a_scene_opens_on_the_first_word_of_its_own_sentence():
+    """"Cambio en el Granada en el 78: entra Aniekan por González" names its men
+    last, and the change before it stayed on screen until then."""
+    from pipeline.match_monitor import Sub
+    subs = [Sub("Sergio López", "Diego Hormigo", "Granada", "65"),
+            Sub("Bless Aniekan", "Diego González", "Granada", "78")]
+    cues, total = _kokoro("Resumen del partido entre el Granada y el Athletic Club.", THREE[0],
+                          "Al 65, cambio en el Granada: entra López por Hormigo.",
+                          "Cambio en el Granada en el 78: entra Aniekan por González.",
+                          *THREE[1:])
+    scenes = build(_athletic(subs=subs), cues, total)
+    late = next(s for s in scenes if s.kind == "sub" and s.event.minute == "78")
+    assert abs(late.start - (cues[3]["start"] - 0.25)) < 0.05
+
+
+def test_a_penalty_opens_where_its_minute_is_said_a_sentence_earlier():
+    from pipeline.match_monitor import MissedPenalty
+    miss = MissedPenalty("Darius Fustos", "Granada", "90+1", "woodwork")
+    cues, total = _kokoro("Resumen del partido entre el Granada y el Athletic Club.", THREE[0],
+                          "En el 90+1, Éder Militão derriba en el área a un rival: penalti.",
+                          "Lo lanza Darius Fustos con la derecha y ¡al larguero!",
+                          "Y termina 0-1.", "Suscríbete.")
+    scenes = build(_athletic((GERENA,), missed_pens=[miss]), cues, total)
+    pen = next(s for s in scenes if s.kind == "miss")
+    assert pen.start <= cues[2]["start"] + 1.3            # held only for the goal before it
+    # ... and the bar is hit when the voice says so, not while it tells the foul.
+    assert cues[3]["start"] <= pen.impact <= cues[3]["end"]
+
+
+def test_a_score_is_not_taken_for_a_minute():
+    from pipeline.scene_timeline import _says_minute
+    assert _says_minute("83,", "83") and _says_minute("90+1,", "90+1")
+    assert _says_minute("90", "90+1")
+    assert not _says_minute("2-1.", "21") and not _says_minute("21", "2")

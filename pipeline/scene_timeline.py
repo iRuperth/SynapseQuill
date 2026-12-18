@@ -158,9 +158,11 @@ def events_in_order(match: Match) -> list[tuple[str, Goal | Card | MissedPenalty
     time."""
     events: list[tuple[str, Goal | Card | MissedPenalty | Change]] = \
         [("goal", g) for g in match.goals]
-    events += [("card", c) for c in sorted(match.cards, key=lambda c: minute_num(c.minute))]
+    events += [("card", c) for c in sorted(match.cards, key=lambda c: minute_key(c.minute))]
     events += [("woodwork", w) for w in match.woodwork]
-    events.sort(key=lambda e: minute_num(e[1].minute))
+    # By the whole minute, added time included: by its base alone a goal at 45+2
+    # was told, and shown, before a booking at 45.
+    events.sort(key=lambda e: minute_key(e[1].minute))
 
     later = [(minute_key(p.minute), "miss", p) for p in match.missed_pens]
     later += [((45, 99) if str(c.minute) == "45" else minute_key(c.minute), "sub", c)
@@ -266,6 +268,15 @@ def _align(events, toks: list[str]) -> list[int | None]:
     return out
 
 
+def _says_minute(word: str, minute: str) -> bool:
+    """Whether a spoken word is this minute: "83", "83," or "90+1", but not the
+    "2-1" of a score nor the "21" of another minute."""
+    said = word.strip("¡!¿?.,;:()'\"«»")
+    if not said[:1].isdigit() or "-" in said:
+        return False
+    return said.replace("'", "") in (str(minute).replace("'", ""), str(minute_num(minute)))
+
+
 def _first(toks: list[str], words: set[str], after: int) -> int | None:
     for i in range(max(after, 0), len(toks)):
         if toks[i] in words:
@@ -358,6 +369,20 @@ def _place_unsaid_changes(events, wanted: list[float | None], impacts: list[floa
             for k in range(i, j):
                 wanted[k] = nxt - (j - k) * _UNSAID_SUB
         i = j
+
+
+def _within(scene: Scene, hit: float | None, lead: float, tail: float, unknown: float) -> float:
+    """The moment a scene turns on, inside the scene: `lead` after it opens and
+    `tail` before it ends at the least. A moment the voice gives that falls
+    just outside is brought to the nearest edge — put early instead, as when
+    nothing is known, a penalty showed "¡AL LARGUERO!" while the voice was still
+    telling the foul that won it. `unknown` is where it goes when the voice
+    gives none."""
+    dur = scene.end - scene.start
+    lead = min(lead, dur * 0.4)
+    if hit is None:
+        return scene.start + max(lead, min(unknown, 0.45 * dur))
+    return max(scene.start + lead, min(hit, scene.end - min(tail, dur * 0.3)))
 
 
 def _lineup_start(until: float) -> float | None:
@@ -477,6 +502,8 @@ def build(match: Match, subtitles: list[dict], total: float, *,
     wanted: list[float | None] = []
     impacts: list[float | None] = []
     passes: list[float | None] = []
+    shouted: set[int] = set()           # the shouts already given to a goal
+    waiting: int | None = None          # the goal before, when it has no shout yet
     for e, ((kind, ev), pos) in enumerate(zip(events, picks, strict=True)):
         if pos is None:
             wanted.append(None)
@@ -493,19 +520,45 @@ def build(match: Match, subtitles: list[dict], total: float, *,
         if kind == "goal":
             from .goal_play import parse
             assist_keys = [k for k in _name_keys(parse(ev.description, ev.kind).assist) if k]
-        lead_keys = [str(minute_num(ev.minute)), *assist_keys]
         # Only within the event's own sentence: the sentence before may name
         # the same player for something else — the victim of a foul, say.
-        floor = max(prev + 1, pos - 14, _sentence_start(words, pos))
+        own = _sentence_start(words, pos)
+        floor = max(prev + 1, pos - 14, own)
         early = [j for j in range(floor, pos)
-                 if any(_hit(toks[j], k) for k in lead_keys if k)]
+                 if _says_minute(words[j]["text"], ev.minute)
+                 or any(_hit(toks[j], k) for k in assist_keys)]
         if early:
             t = min(t, times[early[0]] - _PRE_ROLL)
+        # A sentence that is this event's from its first word opens its scene:
+        # "Cambio en el Real Ávila en el 78: entra Aniekan por González" left the
+        # change before it on screen until the minute was said.
+        if prev < own:
+            t = min(t, times[own] - _PRE_ROLL)
+            # ... and so does the sentence before it, when that one says this
+            # event's minute and is nobody else's: "En el 90+1, Militão derriba
+            # a Fustos: penalti. Lo lanza el propio Fustos y ¡al larguero!".
+            told = next((j for j in range(max(prev + 1, own - 40), own)
+                         if _says_minute(words[j]["text"], ev.minute)), None)
+            if told is not None:
+                t = min(t, times[max(prev + 1, _sentence_start(words, told))] - _PRE_ROLL)
         impact = None
         if kind == "goal":
-            back = [j for j in range(max(0, pos - 5), pos) if _SHOUT.match(toks[j])]
+            # A shout right before the name ("¡GOOOL de Laporte!") is this goal's
+            # — unless it is the one that closed the goal before: "…al fondo,
+            # ¡GOOOL! Al minuto 28 Robert Navarro dispara…" put Navarro's ball in
+            # the net on Gerenabarrena's shout, and cut Gerenabarrena's scene a
+            # second short of it. So it has to be one no goal has taken; and
+            # when the goal before is still without its shout, one that closed
+            # the sentence before this one is that goal's.
+            own = max(prev + 1, _sentence_start(words, pos))
+            back = [j for j in range(max(0, pos - 5), pos)
+                    if _SHOUT.match(toks[j]) and j > prev and j not in shouted]
+            if back and back[-1] < own and waiting is not None:
+                impacts[waiting] = times[back[-1]]
+                shouted.add(back.pop())
             if back:
                 impact = times[back[-1]]
+                shouted.add(back[-1])
                 t = min(t, impact - 1.0)
             else:
                 # Up to the next GOAL's anchor: a card named in between does
@@ -520,6 +573,8 @@ def build(match: Match, subtitles: list[dict], total: float, *,
                     [j for j in range(pos + 1, min(nxt, pos + 40)) if toks[j] in _GOAL_WORDS]
                 if ahead:
                     impact = times[ahead[0]]
+                    shouted.add(ahead[0])
+            waiting = e if impact is None else None
         if kind == "miss":
             # The ball is stopped, or flies off, on the word that says so.
             nxt = next((p for p in picks[e + 1:] if p is not None), len(toks))
@@ -590,6 +645,23 @@ def build(match: Match, subtitles: list[dict], total: float, *,
         hold = max(hold, min(_FINAL_WITH_STATS, total - _MIN["outro"] - t_final))
     starts = _settle(kinds, [0.0, *xi_at, *(wanted[e] for e in shown), *kicks_shown, t_final,
                              t_cta], total, hold)
+    # What a scene turns on — the ball in the net, the save, the red card — is
+    # seen before the next scene sweeps in. The shout closes its sentence and the
+    # next one opens a breath later, so a goal was on screen for half a second
+    # after it went in. The next scene waits, as long as it keeps its own time.
+    first_event = 1 + len(elevens)
+    for k, e in enumerate(shown):
+        i = first_event + k
+        hit = impacts[e]
+        if hit is None or hit < starts[i] or i + 1 >= len(starts):
+            continue
+        room = (starts[i + 2] if i + 2 < len(starts) else total) - 1.2
+        after = impacts[shown[k + 1]] if k + 1 < len(shown) else None
+        if after is not None:
+            room = min(room, after - 0.7)
+        if kinds[i + 1] == "final" and mvp_i is not None:
+            room = min(room, times[mvp_i] - _PRE_ROLL)      # up when he is named
+        starts[i + 1] = max(starts[i + 1], min(hit + _AFTER_IMPACT, room))
     ends = starts[1:] + [total]
 
     scenes = []
@@ -606,26 +678,14 @@ def build(match: Match, subtitles: list[dict], total: float, *,
             if scores is not None:
                 scene.score_before, scene.score_after = scores[e]
             if kind == "goal":
-                dur = scene.end - scene.start
-                hit = impacts[e]
-                if hit is None or not (scene.start + 0.7 <= hit <= scene.end - 0.25):
-                    hit = scene.start + min(1.4, 0.45 * dur)
-                scene.impact = max(scene.start + min(0.7, dur * 0.4), hit)
+                scene.impact = _within(scene, impacts[e], 0.7, 0.25, 1.4)
                 if passes[e] is not None and scene.start <= passes[e] < scene.impact:
                     scene.pass_at = passes[e]
             elif kind in ("miss", "woodwork"):
-                dur = scene.end - scene.start
-                hit = impacts[e]
-                if hit is None or not (scene.start + 0.8 <= hit <= scene.end - 0.6):
-                    hit = scene.start + min(1.5, 0.45 * dur)
-                scene.impact = hit
+                scene.impact = _within(scene, impacts[e], 0.8, 0.5, 1.5)
             elif kind == "card" and scene.event.color == "Red":
                 # The red lands on "roja"/"expulsado", like a goal on its shout.
-                dur = scene.end - scene.start
-                hit = impacts[e]
-                if hit is None or not (scene.start + 0.4 <= hit <= scene.end - 0.3):
-                    hit = scene.start + min(0.5, 0.4 * dur)
-                scene.impact = hit
+                scene.impact = _within(scene, impacts[e], 0.4, 0.3, 0.5)
         elif kind == "final" and mvp_i is not None:
             scene.mvp_at = times[mvp_i] - _PRE_ROLL
         scenes.append(scene)
