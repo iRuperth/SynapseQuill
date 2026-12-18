@@ -220,28 +220,35 @@ def run_match(profile_id: str, match: Match, *,
                 images = build_visuals(cfg, match, fmt=fmt, on_step=on_step)
 
             on_step("voice", "Synthesising narration voice + subtitles")
-            from .change_speech import with_changes
+            from .closing_speech import with_closing
+            from .event_speech import with_events
             from .lineup_speech import with_elevens
             from .mvp import mvp_of, with_mvp
             from .narrator import _hides_venue
             from .opening_speech import with_opening
             from .voice_generator import synthesize
-            # The opening line, the elevens, the substitutions and the MVP are read
-            # out from the data, in Spanish. They join the script only here: what
-            # is checked, re-checked before an upload and stored is the narration
-            # the model wrote.
-            read = {"opening": cfg.LANGUAGE == "es",
-                    "elevens": fmt.vertical and cfg.LANGUAGE == "es",
-                    "changes": fmt.vertical and cfg.LANGUAGE == "es",
-                    "mvp": fmt.vertical and cfg.LANGUAGE == "es"}
+            # The opening line, the elevens, the bookings, the substitutions, the
+            # MVP and the goodbye are read out from the data, in Spanish. They
+            # join the script only here: what is checked, re-checked before an
+            # upload and stored is the narration the model wrote. The narrator of
+            # a Spanish match is not given the bookings nor asked for a goodbye
+            # (narrator.narrate), so those two are read in either format.
+            spanish = cfg.LANGUAGE == "es"
+            read = {"opening": spanish, "cards": spanish, "closing": spanish,
+                    "elevens": fmt.vertical and spanish,
+                    "changes": fmt.vertical and spanish,
+                    "mvp": fmt.vertical and spanish}
 
             def _spoken(text: str) -> str:
                 if read["opening"]:
                     text = with_opening(text, match, venue=not _hides_venue(match))
                 if read["elevens"]:
                     text = with_elevens(text, match)
-                if read["changes"]:
-                    text = with_changes(text, match)
+                if read["cards"] or read["changes"]:
+                    text = with_events(text, match, cards=read["cards"],
+                                       changes=read["changes"])
+                if read["closing"]:
+                    text = with_closing(text, match)
                 if read["mvp"]:
                     text = with_mvp(text, match)
                 return text
@@ -324,7 +331,7 @@ def run_match(profile_id: str, match: Match, *,
                                    f"(attempt {attempt}, target ~{target} words)")
                 shorter = narrate(match, language=cfg.LANGUAGE,
                                   system_preamble=cfg.system_preamble + squeeze,
-                                  provider=cfg.LLM_PROVIDER)
+                                  provider=cfg.LLM_PROVIDER, max_words=target)
                 # A tighter draft must still be factual — deterministic check
                 # only (cheap, no judge); if it broke a fact, keep the current
                 # (already-verified) narration and squeeze again next round.

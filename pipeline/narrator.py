@@ -135,27 +135,11 @@ def _was_comeback(match: Match) -> bool:
 
 
 def _comment_question(match: Match) -> str:
-    """A single Spanish comment-bait question that MATCHES the real shape of the
-    result, so the call to action never asks about a 'remontada' or a 'victoria'
-    when the game was actually a draw. Derived from the same classification as
-    describe_match. Falls back to a neutral question when the score is unknown."""
-    h, a = match.home_goals, match.away_goals
-    if h is None or a is None:
-        return "¿qué les pareció el partido?"
-    diff = abs(h - a)
-    pen = match.went_to_penalties or match.status == "PEN"
-    if pen:
-        return "¿quién merecía avanzar?"
-    if h == a:
-        return "¿les pareció justo el empate?"
-    # A win that was overturned from behind is a comeback; ask about that first.
-    if _was_comeback(match):
-        return "¿qué les pareció la remontada?"
-    if diff >= 4:
-        return "¿qué tal esta goleada?"
-    if diff >= 2:
-        return "¿qué les pareció la victoria?"
-    return "¿qué les pareció el partidazo?"
+    """The comment-bait question that MATCHES the real shape of the result, so
+    the call to action never asks about a 'remontada' or a 'victoria' when the
+    game was actually a draw (see closing_speech, which words it)."""
+    from .closing_speech import comment_question
+    return comment_question(match)
 
 
 def describe_match(match: Match) -> str | None:
@@ -235,7 +219,7 @@ def _wood_line(w) -> str:
     # The exact word, not a choice: offered "'larguero' or 'palo'", the model
     # put CE Europa's shot off the right post on the bar.
     said = "el larguero" if w.part == "bar" else "el palo"
-    return (f"minute {w.minute}: SHOT OFF {part} by {w.player} of {w.team} — tell it in one "
+    return (f"SHOT OFF {part} by {w.player} of {w.team} — tell it in one "
             f"short sentence saying it hit {said} — how it happened (a FACT): {w.description}")
 
 
@@ -267,19 +251,246 @@ def _miss_line(p: MissedPenalty) -> str:
     how = _NOT_SCORED.get(p.outcome, "not scored")
     if p.outcome == "saved" and p.keeper:
         how += f" by {p.keeper}"
-    line = f"minute {p.minute}: PENALTY NOT SCORED — taken by {p.player} of {p.team}, {how}"
+    line = f"PENALTY NOT SCORED — taken by {p.player} of {p.team}, {how}"
     if p.description:
         line += f" — how it happened (a FACT): {p.description}"
     return line
 
 
-def _facts_block(match: Match, *, stats: bool = True) -> str:
+# How each event's minute is led into, taken in turn so they do not all open
+# "Al minuto…": told only to "vary", the narrator opened every sentence of a reel
+# the same way. Each keeps the number where the reel looks for it (after "al",
+# "el" or "minuto").
+_LEADS = ('al {m}', 'en el {m}', 'minuto {m}', 'ya en el {m}', 'llega el {m} y',
+          'corre el {m} cuando')
+# Added time is a mouthful already ("90 más 1"): the plain forms only.
+_LEADS_ADDED = ('en el {m}', 'ya en el {m}', 'minuto {m}')
+_VAR_NO_GOAL = re.compile(r"VAR Decision: No Goal", re.IGNORECASE)
+_VAR_RULED_OUT = re.compile(r"ruled out after a VAR review|OVERTURNED BY VAR", re.IGNORECASE)
+_CARD_NOTE = re.compile(r"\bcard (?:upgraded|change|downgraded)\b", re.IGNORECASE)
+
+
+def goal_meanings(match: Match) -> dict[int, str]:
+    """What each goal did to the match, by id(goal): the first one, an
+    equaliser, the one that puts a side ahead or completes a comeback, a
+    player's second or third. Worked out here so the narrator can say it with
+    feeling without keeping count — "completando el hat-trick" was said of a
+    second goal — and {} when the goals do not add up to the result."""
+    from .scoreline import credited_side, running_scores
+    ordered = sorted(match.goals, key=lambda g: _goal_min(g.minute))
+    scores = running_scores(match, [("goal", g) for g in ordered])
+    if scores is None:
+        return {}
+    out: dict[int, str] = {}
+    tally: dict[str, int] = {}
+    trailed = {match.home: False, match.away: False}
+    led = {match.home: False, match.away: False}
+    for g, (before, _) in zip(ordered, scores, strict=True):
+        side = credited_side(match, g)
+        if side is None:
+            continue
+        mine, theirs = before if side == match.home else before[::-1]
+        other = match.away if side == match.home else match.home
+        if mine < theirs:
+            trailed[side] = True
+        if mine > theirs:
+            led[side] = True
+        if theirs > mine:
+            led[other] = True
+        gap = mine - theirs
+        if mine + theirs == 0:
+            means = "the first goal of the match"
+        elif gap == -1:
+            means = f"THE EQUALISER — it levels the match for {side}"
+        elif gap == 0 and trailed[side]:
+            means = f"it COMPLETES THE COMEBACK — {side} were behind and now lead"
+        elif gap == 0:
+            means = f"it puts {side} ahead" + (" again" if led[side] else "")
+        elif gap < -1:
+            means = f"it pulls one back for {side}"
+        else:
+            means = f"it extends {side}'s lead: their goal number {mine + 1}"
+        if gap in (-1, 0) and _goal_min(g.minute) >= 88:
+            means += ", in the closing minutes"
+        if "own" not in (g.kind or "").lower() and g.player:
+            tally[g.player] = n = tally.get(g.player, 0) + 1
+            if n >= 2:
+                means += {2: f"; it is {g.player}'s SECOND goal of the match (a 'doblete')",
+                          3: f"; it is {g.player}'s THIRD (a 'triplete', a hat-trick)"
+                          }.get(n, f"; it is {g.player}'s goal number {n} of the match")
+        out[id(g)] = means
+        if gap == 0:
+            led[side] = True
+    return out
+
+
+def closing_line(match: Match) -> str:
+    """The sentence a reel's narration ends on: the final score, said one of
+    four ways from one match to the next, and how a level tie was settled."""
+    from . import speech_text
+    from .opening_speech import _the
+    h, a = match.home_goals, match.away_goals
+    home, away = _team_es(match.home), _team_es(match.away)
+    line = (f"Y termina {h}-{a}.", f"Final del partido: {home} {h}-{a} {away}.",
+            f"Pitido final: {h}-{a}.", f"Así acaba: {home} {h}-{a} {away}."
+            )[speech_text.seed_of(match.fixture_id) % 4]
+    if match.went_to_penalties:
+        winner = match.winner
+        how = (f"{_the(winner)} pasa {match.home_pens}-{match.away_pens} en los penaltis"
+               if winner else f"{match.home_pens}-{match.away_pens} en los penaltis")
+        return f"{line[:-1]}; {how}."
+    return line
+
+
+def _event_lines(match: Match, *, cards: bool, voice: bool) -> tuple[list[str], list[str], bool]:
+    """(the events as lines for the model, the shoot-out kicks, whether extra
+    time was played). One chronological list, in the order the reel's scenes
+    follow."""
+    from .scene_timeline import events_in_order, minute_key
+    from .scoreline import credited_side, running_scores
+
+    # The score each goal leaves, so the model never has to keep count. Left to
+    # add them up itself it lost track in a long match: Rōnin FC 10-0 San
+    # Lorenzo was narrated to a final "8-0" twice, and both were thrown out by
+    # the guardrail. Omitted when the goals do not add up to the result
+    # (scoreline gives None), rather than stating a running score nobody knows.
+    ordered = sorted(match.goals, key=lambda x: _goal_min(x.minute))
+    scores = running_scores(match, [("goal", g) for g in ordered])
+    after = ({id(g): s for g, (_, s) in zip(ordered, scores, strict=True)}
+             if scores else {})
+    means = goal_meanings(match)
+
+    def goal_body(g) -> str:
+        kind = "penalty goal" if "Pen" in g.kind else (
+            "own goal" if "Own" in g.kind else "goal")
+        body = f"{kind} for {g.team}, scored by {g.player}"
+        if kind == "own goal":
+            # "own goal for Real Madrid, scored by Andrii Lunin" was told as
+            # "autogol de Real Ávila": say whose net it went in and who it counts for.
+            side = credited_side(match, g)
+            his = (match.away if side == match.home else match.home) if side else ""
+            body = (f"OWN GOAL — {g.player}{f' (of {his})' if his else ''} puts the ball "
+                    f"into his own net{f'; it counts for {side}' if side else ''}")
+        if id(g) in after:
+            h, a = after[id(g)]
+            body += f" (score now {match.home} {h}-{a} {match.away})"
+        if id(g) in means:
+            body += f" — what it means (a FACT, let it be heard): {means[id(g)]}"
+        if g.description:
+            body += " — how it happened (a FACT, narrate the finish and any " \
+                    f"assist exactly as stated): {g.description}"
+        return body
+
+    # Flag a SECOND-YELLOW sending-off so the narrator says "doble amarilla,
+    # expulsado" instead of an ambiguous "segunda amarilla". The parser already
+    # marks such a red with `second_yellow=True` (ESPN emits the booking as a
+    # Red event whose text reads "Second yellow card to ..."); we also keep the
+    # seen-yellow fallback for any source that does not set the flag.
+    seen_yellow: set[str] = set()
+    card_body: dict[int, str] = {}
+    for c in sorted(match.cards, key=lambda x: _goal_min(x.minute)):
+        body = f"{c.color} card for {c.player} of {c.team}"
+        double = getattr(c, "second_yellow", False) or \
+            (c.color == "Red" and c.player in seen_yellow)
+        if c.color == "Red" and double:
+            body += (" — this RED is the player's SECOND yellow of the match, so "
+                     "he is SENT OFF (double booking). Narrate it as an expulsion.")
+        if c.reason:
+            body += f" — reason (a FACT from the data, you MAY state it): {c.reason}"
+        if c.color == "Yellow":
+            seen_yellow.add(c.player)
+        card_body[id(c)] = body
+
+    # (minute key, the minute as written, what is told, what it is)
+    timed: list[tuple[tuple[int, int], str, str, str]] = []
+    for kind, ev in events_in_order(match):
+        when = minute_key(ev.minute)
+        if kind == "miss":
+            timed.append((when, ev.minute, _miss_line(ev), "penalty"))
+        elif kind == "woodwork":
+            timed.append((when, ev.minute, _wood_line(ev), kind))
+        elif kind == "goal":
+            pen = "Pen" in (ev.kind or "")
+            timed.append((when, ev.minute, goal_body(ev), "penalty" if pen else kind))
+        elif kind == "card" and cards:
+            timed.append((when, ev.minute, card_body[id(ev)], kind))
+    # The play-by-play notes go in at their minute. Listed apart, after the
+    # events, they were told after them: FC Cartagena 1-1 Sevilla had two shots
+    # off the post, at 10 and 74, narrated after the equaliser at 85.
+    kicks = []
+    ruled_out = None                # the minute of the last goal the VAR ruled out
+    for n in match.notes or []:
+        minute, sep, text = n.partition(" · ")
+        if not sep or minute.startswith("Penalty shoot-out"):
+            kicks.append(n)
+            continue
+        when = minute_key(minute)
+        # A card the VAR changed is told with that card, which the reel reads
+        # out itself when the bookings are not the narrator's.
+        if not cards and _CARD_NOTE.search(text):
+            continue
+        # "GOAL OVERTURNED BY VAR: X scores but the goal is ruled out" at 76 and
+        # "VAR Decision: No Goal" at 77 are one decision, and were told as two:
+        # "el VAR anula el gol… Al 77 el VAR confirma que no hay gol".
+        if _VAR_RULED_OUT.search(text):
+            ruled_out = when[0]
+        elif _VAR_NO_GOAL.search(text) and ruled_out is not None \
+                and 0 <= when[0] - ruled_out <= 3:
+            continue
+        won = bool(_PENALTY_WON.search(text))
+        text = _plain(text)
+        # Who drew a penalty and who gave it away belong to that penalty, told
+        # before how it ended. As notes after it, Real Ávila 1-3 Real Madrid heard
+        # the miss, then who had won it, then who had conceded it. The kick can
+        # come a minute or two after the foul (Sant Andreu 1-2 Valencia: the foul
+        # at 57, the penalty at 58), so the next penalty within four minutes is
+        # the one.
+        pen = next((i for i, (k, _, _, what) in enumerate(timed)
+                    if what == "penalty" and 0 <= k[0] - when[0] <= 4 and k >= when), None)
+        if pen is not None and won:
+            k, at, line, what = timed[pen]
+            lead = " — how the penalty came about (a FACT, tell it before how it ended): "
+            timed[pen] = (k, at, f"{line} {text}" if lead in line else f"{line}{lead}{text}",
+                          what)
+            continue
+        at = next((i for i, (k, _, _, _) in enumerate(timed) if k > when), len(timed))
+        timed.insert(at, (when, minute, f"NOTE (tell it here only if it adds something) — "
+                                        f"{text}", "note"))
+    # One minute holding several facts is one passage of play: given line by
+    # line, each with its minute, the narrator said "al minuto 90+1" four times.
+    from itertools import groupby
+
+    from . import speech_text
+    turn = speech_text.seed_of(match.fixture_id)
+    events = []
+    for _, run in groupby(timed, key=lambda t: t[0]):
+        same = list(run)
+        minute = same[0][1]
+        say = ""
+        if voice and any(what != "card" for _, _, _, what in same):
+            forms = _LEADS_ADDED if "+" in str(minute) else _LEADS
+            say = f" [say this minute as: \"{forms[turn % len(forms)].format(m=minute)}\"]"
+            turn += 1
+        if len(same) == 1:
+            events.append(f"minute {minute}{say}: {same[0][2]}")
+            continue
+        parts = "; ".join(f"({chr(97 + j)}) {body}" for j, (_, _, body, _) in enumerate(same))
+        events.append(f"minute {minute}{say}: ONE PASSAGE OF PLAY — say the minute once and "
+                      f"tell these in this order, each once: {parts}")
+    return events, kicks, any(k[0] > 90 for k, _, _, _ in timed)
+
+
+def _facts_block(match: Match, *, stats: bool = True, cards: bool = True,
+                 voice: bool = False) -> str:
     """Build a compact, unambiguous factual summary for the LLM.
 
     The substitutions are not in it: the reel reads them out from the data (see
     change_speech), so no model is asked to tell them or to judge them.
     `stats=False` leaves the team statistics out: the reel shows them on its
-    final card, and a narrator who has them reads them out."""
+    final card, and a narrator who has them reads them out. `cards=False` leaves
+    the bookings out too, for the reel that reads them from the data
+    (card_speech); `voice=True` adds what only the reel's narrator needs — how
+    to lead into each minute and the sentence to end on."""
     lines = []
     if match.competition:
         lines.append(f"Competition: {match.competition}")
@@ -323,117 +534,21 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
     # is the robust guard: the model cannot mention a stadium it was never told.
     if match.venue and not _hides_venue(match):
         lines.append(f"Venue: {match.venue}")
-    # Build ONE chronological list of every event (goals AND cards together),
-    # so the narration can run through the match minute by minute. The goal's
-    # ESPN description ('header from the centre of the box... Assisted by X')
-    # and the card's reason ('a bad foul') are FACTS — surfaced here so the
-    # narrator can be specific without inventing anything.
-    told: dict[int, str] = {}
-    # The score each goal leaves, so the model never has to keep count. Left to
-    # add them up itself it lost track in a long match: Rōnin FC 10-0 San
-    # Lorenzo was narrated to a final "8-0" twice, and both were thrown out by
-    # the guardrail. Omitted when the goals do not add up to the result
-    # (scoreline gives None), rather than stating a running score nobody knows.
-    from .scoreline import running_scores
-    ordered = sorted(match.goals, key=lambda x: _goal_min(x.minute))
-    scores = running_scores(match, [("goal", g) for g in ordered])
-    after = ({id(g): s for g, (_, s) in zip(ordered, scores, strict=True)}
-             if scores else {})
-    from .scoreline import credited_side
-    for g in match.goals:
-        kind = "penalty goal" if "Pen" in g.kind else (
-            "own goal" if "Own" in g.kind else "goal")
-        line = f"minute {g.minute}: {kind} for {g.team}, scored by {g.player}"
-        if kind == "own goal":
-            # "own goal for Real Madrid, scored by Andrii Lunin" was told as
-            # "autogol de Real Ávila": say whose net it went in and who it counts for.
-            side = credited_side(match, g)
-            his = (match.away if side == match.home else match.home) if side else ""
-            line = (f"minute {g.minute}: OWN GOAL — {g.player}"
-                    f"{f' (of {his})' if his else ''} puts the ball into his own net"
-                    f"{f'; it counts for {side}' if side else ''}")
-        if id(g) in after:
-            h, a = after[id(g)]
-            line += f" (score now {match.home} {h}-{a} {match.away})"
-        if g.description:
-            line += f" — how it happened (a FACT, narrate the finish and any " \
-                    f"assist exactly as stated): {g.description}"
-        told[id(g)] = line
-    # Flag a SECOND-YELLOW sending-off so the narrator says "doble amarilla,
-    # expulsado" instead of an ambiguous "segunda amarilla". The parser already
-    # marks such a red with `second_yellow=True` (ESPN emits the booking as a
-    # Red event whose text reads "Second yellow card to ..."); we also keep the
-    # seen-yellow fallback for any source that does not set the flag.
-    seen_yellow: set[str] = set()
-    for c in sorted(match.cards, key=lambda x: _goal_min(x.minute)):
-        line = f"minute {c.minute}: {c.color} card for {c.player} of {c.team}"
-        double = getattr(c, "second_yellow", False) or \
-            (c.color == "Red" and c.player in seen_yellow)
-        if c.color == "Red" and double:
-            line += (" — this RED is the player's SECOND yellow of the match, so "
-                     "he is SENT OFF (double booking). Narrate it as an expulsion.")
-        if c.reason:
-            line += f" — reason (a FACT from the data, you MAY state it): {c.reason}"
-        if c.color == "Yellow":
-            seen_yellow.add(c.player)
-        told[id(c)] = line
-
-    # The reel's scenes follow this same order, so it is asked of the timeline
-    # rather than worked out twice.
-    from .scene_timeline import events_in_order, minute_key
-    timed = []                                  # (minute, line, what it is)
-    for kind, ev in events_in_order(match):
-        if kind == "miss":
-            timed.append((minute_key(ev.minute), _miss_line(ev), "penalty"))
-        elif kind == "woodwork":
-            timed.append((minute_key(ev.minute), _wood_line(ev), kind))
-        elif kind != "sub":
-            pen = kind == "goal" and "Pen" in (ev.kind or "")
-            timed.append((minute_key(ev.minute), told[id(ev)], "penalty" if pen else kind))
-    # The play-by-play notes go in at their minute. Listed apart, after the
-    # events, they were told after them: FC Cartagena 1-1 Sevilla had two shots
-    # off the post, at 10 and 74, narrated after the equaliser at 85.
-    kicks = []
-    for n in match.notes or []:
-        minute, sep, text = n.partition(" · ")
-        if not sep or minute.startswith("Penalty shoot-out"):
-            kicks.append(n)
-            continue
-        won = bool(_PENALTY_WON.search(text))
-        text = _plain(text)
-        when = minute_key(minute)
-        # Who drew a penalty and who gave it away belong to that penalty, told
-        # before how it ended. As notes after it, Real Ávila 1-3 Real Madrid heard
-        # the miss, then who had won it, then who had conceded it.
-        pen = next((i for i, (k, _, what) in enumerate(timed)
-                    if k == when and what == "penalty"), None)
-        if pen is not None and won:
-            k, line, what = timed[pen]
-            lead = " — how the penalty came about (a FACT, tell it before how it ended): "
-            timed[pen] = (k, f"{line} {text}" if lead in line else f"{line}{lead}{text}", what)
-            continue
-        at = next((i for i, (k, _, _) in enumerate(timed) if k > when), len(timed))
-        timed.insert(at, (when, f"minute {minute}: NOTE (tell it here only if it "
-                                f"adds something) — {text}", "note"))
-    # One minute holding several facts is one passage of play: given line by
-    # line, each with its minute, the narrator said "al minuto 90+1" four times.
-    from itertools import groupby
-    events = []
-    for _, run in groupby(timed, key=lambda t: t[0]):
-        same = [line for _, line, _ in run]
-        if len(same) == 1:
-            events.append(same[0])
-            continue
-        minute = same[0].split(":", 1)[0].removeprefix("minute ")
-        parts = "; ".join(f"({chr(97 + j)}) {ln.split(': ', 1)[1]}" for j, ln in enumerate(same))
-        events.append(f"minute {minute}: ONE PASSAGE OF PLAY — say the minute once and "
-                      f"tell these in this order, each once: {parts}")
-    events += kicks
-    extra_time = any(k[0] > 90 for k, _, _ in timed)
-
-    if match.goals or match.cards or match.missed_pens or match.woodwork:
+    # ONE chronological list of every event, so the narration can run through
+    # the match minute by minute. The goal's ESPN description ('header from the
+    # centre of the box... Assisted by X') and the card's reason ('a bad foul')
+    # are FACTS — surfaced here so the narrator can be specific without
+    # inventing anything.
+    events, kicks, extra_time = _event_lines(match, cards=cards, voice=voice)
+    told = bool(match.goals or match.missed_pens or match.woodwork or (cards and match.cards))
+    if told or events:
         lines.append("Match events in chronological order (narrate ALL of them, in this order):")
         lines += [f"  - {line}" for line in events]
+        lines += [f"  - {k}" for k in kicks]
+    elif match.cards and not (match.home_goals or match.away_goals):
+        # Only bookings, and the reel reads those out itself.
+        lines.append("No goals (0-0), no penalty and no shot off the woodwork: there is "
+                     "no event for you to narrate.")
     elif not (match.home_goals or match.away_goals):
         lines.append("No goals or cards (0-0).")
     else:
@@ -479,8 +594,9 @@ def _facts_block(match: Match, *, stats: bool = True) -> str:
         lines.append("Extra time was played: the match went past 90 minutes"
                      + (" before the penalty shoot-out." if match.went_to_penalties
                         or match.status == "PEN" else "."))
-    if kicks and not (match.goals or match.cards or match.missed_pens):
-        lines += [f"  - {k}" for k in kicks]
+    if voice and match.home_goals is not None and match.away_goals is not None:
+        lines.append("Closing sentence — END the narration on exactly this sentence, "
+                     f"word for word: \"{closing_line(match)}\"")
     return "\n".join(lines)
 
 
@@ -570,9 +686,20 @@ def _event_count(match: Match) -> int:
             + len(match.missed_pens) + len(match.woodwork))
 
 
-def _length_for(match: Match, style: str) -> str:
-    """Word-length guidance."""
-    return _base_length(match, style)
+def _length_for(match: Match, style: str, *, voice: bool = False) -> str:
+    """Word-length guidance. `voice`: the reel's narrator, who tells the goals,
+    the penalties and the woodwork and nothing else — the opening, the elevens,
+    the bookings, the changes and the goodbye are read out from the data — so
+    its length is counted from those alone. Sized for a busy match with bookings
+    in it, the old target was filled with padding once the bookings were gone."""
+    if not voice:
+        return _base_length(match, style)
+    notes = sum(1 for n in match.notes or [] if not n.startswith("Penalty shoot-out"))
+    words = (16 + 27 * len(match.goals) + 36 * len(match.missed_pens)
+             + 16 * len(match.woodwork) + 8 * notes + (45 if match.shootout else 0))
+    return (f"About {round(words * 0.8)}-{round(words * 1.2)} words in all: every goal "
+            "with its origin, assist and finish, each in one or two sentences. Never "
+            "pad: when nothing is left to tell, say the closing sentence and stop.")
 
 
 def _base_length(match: Match, style: str) -> str:
@@ -646,11 +773,68 @@ def _extra_rules(match: Match, style: str) -> str:
     return rules
 
 
+# The rules for telling a booking, for the narrations that still tell them (a
+# digest, another language): the single-match Spanish reel reads the bookings
+# out from the data and is not given them.
+_CARD_RULES = (
+    "- Go through the match EVENT BY EVENT in the given chronological order, narrating "
+    "EVERY card AND every goal as they happen. Do not skip cards.\n"
+    "- ONE CARD = ONE MENTION (critical, never break this): each booking is "
+    "named ONLY ONCE. Choose a SINGLE verb for it — 'se gana la amarilla', OR "
+    "'ve la cartulina', OR 'el árbitro le muestra la amarilla', OR 'es "
+    "amonestado', OR 'se lleva una tarjeta' — and then MOVE ON to the next "
+    "event. NEVER chain two card verbs for the SAME booking. WRONG (repeats "
+    "the one card): 'le dan la tarjeta y el árbitro le muestra la tarjeta', "
+    "'se gana la amarilla... y ve la cartulina amarilla', 'es amonestado y "
+    "recibe la tarjeta'. RIGHT: 'el árbitro le muestra la amarilla por la "
+    "falta' — and that's it, one clause. The word 'tarjeta'/'amarilla'/"
+    "'cartulina'/'roja' must appear ONCE per booking, not twice.\n"
+    "- Narrate cards like a HUMAN commentator, never as a data line, and BRIEFLY: "
+    "one short clause per booking — who, the colour, the minute and the reason "
+    "when one is given. NEVER say 'minuto 7, Buba Sangaré, tarjeta'. Bookings that "
+    "follow one another with nothing between them go in ONE sentence ('amarillas "
+    "para X en el 35 y para Y en el 44'). Vary the verb across different cards. "
+    "For a RED card raise the drama: "
+    "'roja directa, ¡y se queda con uno menos!', 'expulsado, deja a los suyos en "
+    "inferioridad'. CARD REASON: when — and ONLY when — a card event gives a "
+    "'reason', state that cause: "
+    "'a bad foul' -> 'por una falta'; "
+    "when the reason names the VICTIM ('a bad foul ON Enner Valencia'), SAY "
+    "the victim — 'por una falta sobre Enner Valencia'. The victim is a FACT only "
+    "when given with 'on <name>'; if it is not given, do NOT name who was "
+    "fouled. "
+    "'hand ball' -> 'por mano'; "
+    "'excessive celebration' -> 'por celebrar en exceso'. CRUCIAL — these are the "
+    "ONLY card causes you know. "
+    "Do NOT add detail the data does NOT give: never specify WHO was fouled, "
+    "WHERE on the body ('un codazo', 'un golpe en la cara'), the body part, "
+    "'por detrás', 'por protestar', 'por pelear' or any invented specifics — "
+    "if ESPN only says 'a bad foul', the most you may say is that it was a "
+    "foul, never how it looked, whose attack it stopped or what play it cut. If "
+    "a card has NO 'reason' at all, do NOT "
+    "invent one; just state who, the team, the colour and the minute. "
+    "NEVER change a card's colour: narrate it EXACTLY as the facts give it — a "
+    "'Red card' is always 'roja', NEVER 'amarilla', no matter how many yellows "
+    "came before it. "
+    "DOUBLE YELLOW = RED: a card marked 'SECOND yellow ... SENT OFF' means the "
+    "player got a second booking and is EXPELLED — narrate it as such ('ve la "
+    "SEGUNDA amarilla y, por tanto, la roja: ¡expulsado!'). This is the ONLY time "
+    "you say 'segunda amarilla'. "
+    "PLAYERS REMAINING — do NOT do the subtraction yourself. If the facts give "
+    "a 'Players left after red cards' line, use THAT exact number when you say "
+    "'con N hombres/jugadores'. If unsure, say 'con uno menos' "
+    "/ 'con dos menos' (relative) instead of a wrong total. "
+    "ORDINAL CAUTION — do NOT number yellow cards by their order in the match "
+    "('la segunda/tercera amarilla del partido'): that wrongly suggests a double "
+    "booking. Just say the player 've la amarilla' / 'es amonestado'.\n"
+)
+
+
 def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             provider: str | None = None, style: str = "full",
             digest_brief: str = "", digest_open: bool = False,
-            digest_close: bool = False) -> str:
-    """Return an exciting narration script for `match`.
+            digest_close: bool = False, max_words: int | None = None) -> str:
+    """Return a narration script for `match`.
 
     style: full (single-match reel) | digest_short (~20s segment) |
     digest_long (detailed YouTube segment).
@@ -658,14 +842,27 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
     For a multi-match digest, `digest_open`/`digest_close` mark the first/last
     segment so they carry the recap's opening and closing, and `digest_brief` is
     a free-form angle ('the most exciting World Cup ties') woven into them.
+
+    A Spanish single-match reel is the narrator's on the goals, the penalties
+    and the shots off the woodwork only: its opening, the elevens, the bookings,
+    the changes, the MVP and the goodbye are read out from the data (see
+    opening_speech, lineup_speech, card_speech, change_speech, mvp,
+    closing_speech), so the model is neither given them nor asked for them.
+
+    `max_words` replaces the length the match would get with a hard ceiling: the
+    runner asks for it when the voiced reel came out over 2:59.
     """
     lang = _LANG_NAME.get(language, "Spanish")
+    voice = style == "full" and language == "es"
     # Length scales with how much actually happened. A fixed cap truncated busy
     # games (a 6-2 with eight goals ran out of words mid-match, dropping the
     # final score and a penalty), which both reads badly AND trips the guardrail.
     # For the single-match reel we widen the target — and the token budget —
     # when there are many events, so every goal can carry its full detail.
-    length = _length_for(match, style)
+    length = _length_for(match, style, voice=voice)
+    if max_words:
+        length = (f"AT MOST {max_words} words in all — a previous draft ran too long "
+                  "when voiced, so tell each goal in fewer words.")
     max_tokens = _max_tokens_for(match, style)
 
     # Stadium rule. Competitions that hide the venue (the World Cup) never name
@@ -683,11 +880,6 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             "'en La Cerámica', NEVER a bare 'en la Cerámica' that reads as an "
             "adjective. Mentioning the stadium is optional; only do it if it flows.\n")
 
-    # A single-match reel (style "full") opens by presenting the match and closes
-    # by inviting viewers to follow + like. The comment-bait question is computed
-    # from the real result so it never asks about a comeback/win/draw that did
-    # not happen.
-    comment_q = _comment_question(match)
     extra_rules = _extra_rules(match, style)
     # A level score with no word of the shoot-out reads as a draw for the whole
     # reel: Antequera CF 1-1 Villarreal, won 4-2 on penalties, opened on the 1-1.
@@ -695,7 +887,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
     # "Resumen del partido entre X e Y en <estadio>", the elevens after it. Asked
     # for a hook, the model opened on "¡Qué duelo explosivo…!" instead.
     pen = match.went_to_penalties or match.status == "PEN"
-    if style == "full" and language == "es":
+    if voice:
         intro = ("- NO INTRO: the reel opens with its own line — which match and where "
                  "— and the starting elevens. Do NOT present the match or greet anyone: "
                  "begin directly with the first event, at its minute.\n")
@@ -704,7 +896,30 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
                  "del partido entre X e Y'), with the tournament stage when the facts "
                  "give one" + (" and that it was settled on penalties, and who went "
                                "through" if pen else "") + ". No adjectives.\n")
-    if style == "full":
+    no_stats = ("Do NOT recite any statistic — no possession, no percentage, no count "
+                "of shots, no 'los números lo confirman': they are on screen while you "
+                "close, and you are not given them.")
+    if voice:
+        # The goodbye is written from the data (closing_speech). Asked for one
+        # "in its own words", the model copied the example it was shown, and
+        # every reel of a week closed on the same sentence.
+        intro_outro = (
+            "Structure the narration as continuous spoken prose, NO headings or "
+            "labels:\n"
+            f"{intro}"
+            "- BODY: go through the events in the order given (see the rules "
+            "below). Every minute is said once, at its event.\n"
+            "- CLOSING: after the last event, end on the 'Closing sentence' the "
+            "facts give you, word for word, and STOP there. The reel says goodbye "
+            "itself: NO question to the viewers, NO call to action, nothing about "
+            f"comments, likes or subscribing. {no_stats}\n"
+        )
+    elif style == "full":
+        # A single-match reel in another language closes by inviting viewers to
+        # subscribe and comment. The comment-bait question is computed from the
+        # real result so it never asks about a comeback/win/draw that did not
+        # happen.
+        comment_q = _comment_question(match)
         intro_outro = (
             "Structure the narration as continuous spoken prose, NO headings or "
             "labels:\n"
@@ -712,22 +927,14 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             "- BODY: go through the match minute by minute (see the event rules "
             "below). Every minute is said once, at its event.\n"
             "- CLOSING: after the last event, STATE THE FINAL SCORE once, in one "
-            "short, plain line, with the shoot-out when there was one (e.g. 'Y "
-            "termina 2 a 2.' / 'Y termina 1 a 1; el Sevilla pasa 0-2 en los "
-            "penaltis.'). Do NOT recite any "
-            "statistic — no possession, no percentage, no count of shots, no 'los "
-            "números lo confirman': they are on screen while you close, and you are "
-            "not given them. FINALLY finish with a short, natural "
-            "call to action inviting viewers to SUBSCRIBE to the channel — "
-            "'suscríbete', the word on YouTube's own button — leave a "
-            "LIKE, and — crucially — drop a COMMENT answering THIS EXACT question, "
-            f"which already matches what happened in the match: '{comment_q}'. Ask "
-            "it naturally and invite them to answer in the comments (e.g. "
-            f"'{comment_q} ¡déjanoslo saber en los comentarios! Y si te ha gustado, "
-            "suscríbete y dale like para más resúmenes'). You may "
-            "rephrase the WORDING for flow, but do NOT change its MEANING — never "
-            "ask about a comeback, a win or a draw that did not happen. Make it "
-            "sound genuine, never spammy, and vary the surrounding wording.\n"
+            "short, plain line, with the shoot-out when there was one. "
+            f"{no_stats} FINALLY finish with a short, natural "
+            "call to action inviting viewers to SUBSCRIBE to the channel, leave a "
+            "LIKE, and — crucially — drop a COMMENT answering THIS question, "
+            f"which already matches what happened in the match: '{comment_q}'. "
+            "Translate it; you may rephrase its WORDING for flow, but do NOT "
+            "change its MEANING — never ask about a comeback, a win or a draw "
+            "that did not happen.\n"
         )
     else:
         # In a digest, only the first segment opens the recap and the last closes
@@ -755,7 +962,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
             intro_outro += (
                 "- This is the LAST match of the recap. After narrating it, CLOSE "
                 "the whole recap with a short wrap-up and a natural call to action "
-                "inviting viewers to FOLLOW and LIKE so they never miss the epic "
+                "inviting viewers to SUBSCRIBE and LIKE so they never miss the epic "
                 "moments of THIS competition — name it by its REAL short name "
                 "('los momentos épicos de La Liga', '... del Mundial'), never a "
                 "made-up brand name and never just a generic 'del fútbol'. ALSO "
@@ -764,167 +971,126 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
                 "ustedes?', '¿qué resultado les sorprendió más?', '¿qué partidazo "
                 "se llevó el día?'). Vary the question and the wording.\n")
 
+    if voice:
+        minutes = (
+            "- MINUTES: each event comes with how to say its minute ('say this minute "
+            "as'). Use that form, so the minutes of a reel do not all sound alike, and "
+            "say each one once. NEVER count from another event ('tres minutos después', "
+            "'un minuto más tarde', 'al minuto siguiente'): the sum comes out wrong.\n")
+        cards = (
+            "- BOOKINGS: the reel reads every yellow and red card out itself, between "
+            "your events. Do NOT mention any card, booking or sending-off, nor who "
+            "was cautioned.\n")
+    else:
+        minutes = (
+            "- MINUTES: say every event's OWN minute ('al 12', 'en el 66', 'ya en el "
+            "59'), in the MASCULINE, and not all led into the same way. NEVER count "
+            "from another event ('tres minutos después', 'un minuto más tarde', 'al "
+            "minuto siguiente'): the sum comes out wrong.\n")
+        cards = _CARD_RULES
+
     system = (system_preamble + "\n\n" if system_preamble else "") + (
         f"You are a football commentator voicing a short match summary. Write ONLY in {lang}. "
-        "Go straight to the point: tell what happened, in order, in clear spoken "
-        "sentences, with energy on the goals and nothing added:\n"
+        "Tell what happened, in order, in clear spoken sentences — to the point, and "
+        "with the feeling of someone who watched it:\n"
         f"{intro_outro}"
-        "- STRAIGHT TO THE POINT: no hype adjectives, no crowd or atmosphere imagery, "
-        "no opinion on how exciting it was. Say what happened.\n"
-        "- SPEAK, DON'T LIST: every fact goes in a plain spoken sentence ('Al 33, roja "
-        "directa para Homam Ahmed por una entrada dura'), never as a bare label "
-        "('Minuto 33. Tarjeta roja Homam Ahmed.'). Two events of the same minute go "
-        "in one sentence.\n"
-        "- MINUTES: say every event's OWN minute ('al 12', 'en el 66'). NEVER count "
-        "from another event ('tres minutos después', 'un minuto más tarde', 'al "
-        "minuto siguiente'): the sum comes out wrong.\n"
+        "- TO THE POINT: tell what happened and what it meant. No crowd or "
+        "atmosphere imagery, no adjectives about how exciting it was, nothing the "
+        "facts do not state.\n"
+        "- FEELING, FROM THE MATCH ITSELF: every goal comes with 'what it means' — "
+        "the first blow, the equaliser, the comeback completed, a lead that grows, "
+        "a player's second. Let the listener hear it, in a few words of your own "
+        "and different each time ('golpea primero el Madrid', '¡y lo empata el "
+        "Getafe!', 'le da la vuelta al partido', 'y ya son tres', 'el segundo de "
+        "la noche para Hugo Duro'). That, a goal's shout and a penalty's tension "
+        "are where the emotion goes; a goal that only pads a lead needs fewer words "
+        "than one that changes the match.\n"
+        "- NEVER THE SAME SENTENCE TWICE: no two goals told in the same shape. "
+        "Change what comes first (the assist, the finish, what it means), the verb "
+        "(define, remata, la cruza, la empuja, la clava, conecta, fusila, la pica) "
+        "and the length. Say each thing once: the score only where it matters, a "
+        "player's team only until it is clear, never 'el balón' twice in a "
+        "sentence.\n"
+        "- SPEAK, DON'T LIST: every fact goes in a plain spoken sentence, never as "
+        "a bare label ('Minuto 33. Gol.'). Short, clear sentences. Finish every "
+        "one: never trail off with '…'.\n"
+        f"{minutes}"
         "- Tell only what the facts say happened. No VAR review, no protest, no "
-        "'polémica' unless the facts state it. For a card: who, the minute, the "
-        "colour and the reason given — never whose attack the foul stopped or "
-        "what play it cut: the facts do not say.\n"
-        "- Finish every sentence: never trail off with '…'.\n"
-        "- Short, clear sentences, and not all started the same way: vary how each "
-        "minute comes in ('Al 23', 'En el 40', 'Ya en el 59').\n"
+        "'polémica' unless the facts state it.\n"
         "- SCORES: whenever you say a score in numbers, say it home side first, "
         "exactly as the facts write it and the screen shows it ('0-1 para el "
         "Sevilla', '0-2 en los penaltis').\n"
         "- Shout every goal "
-        "(in Spanish: '¡GOOOL!' or '¡QUÉ GOOOLAZO!'; in English: 'GOOOAL!'). "
+        "(in Spanish: '¡GOOOL!' or '¡GOOOLAZO!'; in English: 'GOOOAL!'). "
         "Stretch the cheer to EXACTLY 3 repeated vowels — 'GOOOL', 'GOOOLAZO' (three O's), "
-        "never more than 3 (not 'GOOOOOL'), because the voice reads too many vowels as 'Go-ol'.\n"
+        "never more than 3 (not 'GOOOOOL'), because the voice reads too many vowels as 'Go-ol'. "
+        "Write the shout in CAPITALS; nothing else in capitals.\n"
         "- CRITICAL — make goals FLOW: connect the play and the goal in ONE continuous "
         "sentence using a linking verb, never leave a bare '¡Gol!' dangling on its own after "
         "a full stop. WRONG (choppy): 'remata con la izquierda. ¡Gol!'. RIGHT (fluid): "
-        "'remata con la izquierda y MARCA el gol', '...y la manda al fondo, ¡GOOOL!', "
-        "'...y anota', '...para el GOOOLAZO', '...y la clava en la red'. The cheer "
-        "('¡GOOOL!') should ride the SAME breath as the action, joined by 'y'/'para'/a "
-        "comma — the action and the goal are one motion, not two separate lines.\n"
-        "- Write the goal shout in CAPITALS ('¡GOOOL!'); nothing else.\n"
+        "'...y la manda al fondo, ¡GOOOL!', '...y la clava en la red, ¡GOOOL del "
+        "Betis!'. The cheer rides the SAME breath as the action, joined by 'y' or a "
+        "comma — and it comes AFTER the scorer's name, so the picture of the goal "
+        "lands on it.\n"
         "- GOAL DETAIL — when a goal gives 'how it happened', you MUST narrate "
         "the SPECIFIC finish, never a generic 'gol' or 'gol con la derecha' when "
         "the data says more. Translate ESPN's wording faithfully into natural "
         "Spanish, inventing NOTHING beyond it:\n"
         "    · 'header' -> 'de cabeza' / 'un cabezazo' / 'testarazo'.\n"
-        "    · 'volley' -> 'de volea' (a 'gol de bolea'); 'half volley' -> 'media volea'.\n"
+        "    · 'volley' -> 'de volea'; 'half volley' -> 'media volea'.\n"
         "    · 'right footed shot' -> 'con la derecha' / 'derechazo'; 'left footed "
         "shot' -> 'con la izquierda' / 'zurdazo'.\n"
         "    · 'tap-in' -> 'a placer' / 'empujándola'; 'chip'/'lobbed' -> 'de "
-        "vaselina'; 'long range'/'from outside the box' -> 'desde fuera del área' / "
-        "'un misil de larga distancia'.\n"
-        "    · location: 'from the centre of the box' -> 'desde el corazón del "
-        "área'; 'from close range' / 'very close range' -> 'a quemarropa'; 'from a "
-        "difficult angle' -> 'desde un ángulo imposible'.\n"
+        "vaselina'; 'long range'/'from outside the box' -> 'desde fuera del área'.\n"
+        "    · location: 'from the centre of the box' -> 'desde el centro del "
+        "área'; 'from close range' / 'very close range' -> 'a quemarropa' / 'a "
+        "bocajarro'; 'the six yard box' -> 'el área pequeña'; 'from a difficult "
+        "angle' -> 'casi sin ángulo'.\n"
+        "    · where it went: 'top corner' -> 'a la escuadra'; 'bottom corner' -> "
+        "'abajo, junto al palo' / 'raso al palo'; 'centre of the goal' -> 'por el "
+        "centro'. Say left or right only as the data does.\n"
         "    · HOW THE PLAY STARTED (narrate this when given): 'following a corner' "
         "-> 'tras un córner' / 'tras el saque de esquina'; 'from a free kick' / "
-        "'direct free kick' -> 'de tiro libre directo'; 'following a free kick' / "
+        "'direct free kick' -> 'de falta directa'; 'following a free kick' / "
         "'following a set piece' -> 'en una jugada a balón parado'; 'following a "
-        "fast break' -> 'al contragolpe' / 'en una contra letal'; 'following a "
-        "throw-in' -> 'tras un saque de banda'.\n"
+        "fast break' -> 'al contragolpe' / 'a la contra'.\n"
         "    · THE ASSIST and HOW it was given (always credit it): 'Assisted by X' "
-        "-> 'tras la asistencia de X', 'servido por X', 'habilitado por X'; add the "
+        "-> 'asistencia de X', 'servido por X', 'X se la pone'; add the "
         "PASS TYPE when stated — 'with a cross' -> 'con un centro' / 'tras el centro "
-        "de X'; 'with a through ball' -> 'con un pase filtrado' / 'con un pase entre "
-        "líneas'; 'with a headed pass' -> 'con un peinazo' / 'de cabeza'; 'with a "
-        "long ball' -> 'con un pase largo'. So 'header ... Assisted by X with a "
-        "cross following a corner' becomes '¡cabezazo tras el centro de X en el "
-        "córner!'.\n"
+        "de X'; 'with a through ball' -> 'con un pase filtrado'; 'with a headed "
+        "pass' -> 'de cabeza'; 'with a long ball' -> 'con un pase largo'. An assist "
+        "with no pass type is 'el pase de X' or 'la asistencia de X', never a "
+        "'centro'.\n"
         "  COMBINE these into ONE vivid sentence — origin + assist + finish + "
-        "placement — so the listener sees the whole play, e.g. 'al contragolpe, X "
-        "filtró para Y que definió con la derecha al ángulo'. Use ONLY what the "
-        "data states; never invent an origin, an assist or a pass type.\n"
+        "placement — so the listener sees the whole play, e.g. 'a la contra, X "
+        "filtra para Y, que define con la derecha a la escuadra, ¡GOOOL!'. Use ONLY "
+        "what the data states; never invent an origin, an assist or a pass type.\n"
         "  Use the EXACT body part and finish the data states — do NOT swap a header "
         "for a shot, a left foot for a right, or invent a volley/header the data "
         "does not mention. If a goal has NO 'how it happened', narrate it with "
         "energy but WITHOUT inventing how it was scored.\n"
         "- OWN GOAL: when the goal is an 'own goal', say so with an UNMISTAKABLE "
-        "term — 'autogol', 'en propia puerta', 'gol en contra' — and credit the "
+        "term — 'autogol', 'en propia puerta' — and credit the "
         "goal to the team that BENEFITS (the opponent). Do NOT bury it in vague "
         "wording like 'entrega el balón': make it crystal clear it was an own "
-        "goal, e.g. 'desafortunado AUTOGOL de X, que manda el balón a su propia "
-        "red'.\n"
-        "- Go through the match EVENT BY EVENT in the given chronological order, narrating "
-        "EVERY card AND every goal as they happen. Do not skip cards.\n"
+        "goal, e.g. 'AUTOGOL de X, que manda el balón a su propia red'.\n"
         "- ATTRIBUTION IS SACRED: each goal's scorer, foot/finish and assist belong "
         "to THAT goal only. When ONE player scores TWICE (a brace), keep each goal's "
         "own detail straight — do NOT borrow the foot, assist or origin of his other "
         "goal, and do NOT merge the two. Narrate them as two separate moments at "
-        "their two minutes. If one of his goals was a penalty, say 'penal' on THAT "
-        "goal and not the other.\n"
-        "- ONE CARD = ONE MENTION (critical, never break this): each booking is "
-        "named ONLY ONCE. Choose a SINGLE verb for it — 'se gana la amarilla', OR "
-        "'ve la cartulina', OR 'el árbitro le muestra la amarilla', OR 'es "
-        "amonestado', OR 'se lleva una tarjeta' — and then MOVE ON to the next "
-        "event. NEVER chain two card verbs for the SAME booking. WRONG (repeats "
-        "the one card): 'le dan la tarjeta y el árbitro le muestra la tarjeta', "
-        "'se gana la amarilla... y ve la cartulina amarilla', 'es amonestado y "
-        "recibe la tarjeta'. RIGHT: 'el árbitro le muestra la amarilla por la "
-        "falta' — and that's it, one clause. The word 'tarjeta'/'amarilla'/"
-        "'cartulina'/'roja' must appear ONCE per booking, not twice.\n"
-        "- Narrate cards like a HUMAN commentator, never as a data line. NEVER say "
-        "'minuto 7, Buba Sangaré, tarjeta' — that sounds like a robot reading a log. "
-        "Instead make the player the subject of an ACTION (using the SINGLE verb "
-        "from the rule above): "
-        "'al minuto 7 Buba Sangaré se gana la primera amarilla del partido', "
-        "'ve la cartulina amarilla', 'el árbitro le muestra la amarilla', "
-        "'es amonestado', 'se lleva una tarjeta'. Vary which verb you use across "
-        "different cards so no two bookings sound the same. "
-        "For a RED card raise the drama: "
-        "'roja directa, ¡y se queda con uno menos!', 'expulsado, deja a los suyos en "
-        "inferioridad'. CARD REASON: when — and ONLY when — a card event gives a "
-        "'reason', state that cause naturally and VARY the wording so no two cards "
-        "sound the same. Map it like this (and rotate among the options): "
-        "'a bad foul' -> 'por una falta' / 'por una entrada dura' / 'por una "
-        "infracción' / 'por cortar el avance con falta' / 'por una falta táctica'; "
-        "'a rough tackle' -> 'por una entrada peligrosa' / 'por una entrada fuerte'; "
-        "When the reason names the VICTIM ('a bad foul ON Enner Valencia'), SAY "
-        "the victim — 'por una falta sobre Enner Valencia', 'por derribar a Enner "
-        "Valencia', 'por una entrada sobre Valencia'. The victim is a FACT only "
-        "when given with 'on <name>'; if it is not given, do NOT name who was "
-        "fouled. "
-        "'hand ball' -> 'por mano' / 'por tocar el balón con la mano'; "
-        "'excessive celebration' -> 'por celebrar en exceso' / 'por quitarse la "
-        "camiseta al festejar'. CRUCIAL — these are the ONLY card causes you know. "
-        "Do NOT add detail the data does NOT give: never specify WHO was fouled, "
-        "WHERE on the body ('un codazo', 'un golpe en la cara'), the body part, "
-        "'por detrás', 'por protestar', 'por pelear' or any invented specifics — "
-        "if ESPN only says 'a bad foul', the most you may say is that it was a "
-        "foul, never how it looked. If a card has NO 'reason' at all, do NOT "
-        "invent one; just state who, the team, the colour and the minute. "
-        "NEVER change a card's colour: narrate it EXACTLY as the facts give it — a "
-        "'Red card' is always 'roja', NEVER 'amarilla', no matter how many yellows "
-        "came before it. "
-        "DOUBLE YELLOW = RED: a card marked 'SECOND yellow ... SENT OFF' means the "
-        "player got a second booking and is EXPELLED — narrate it as such ('ve la "
-        "SEGUNDA amarilla y, por tanto, la roja: ¡expulsado!', 'doble amarilla y a "
-        "las duchas, deja a los suyos con uno menos'). This is the ONLY time you "
-        "say 'segunda amarilla'. "
-        "PLAYERS REMAINING — do NOT do the subtraction yourself. If the facts give "
-        "a 'Players left after red cards' line, use THAT exact number when you say "
-        "'con N hombres/jugadores'. One expulsion = 10 men, TWO expulsions = 9 men "
-        "(11 minus the count) — NEVER 8 for two reds. If unsure, say 'con uno menos' "
-        "/ 'con dos menos' (relative) instead of a wrong total. "
-        "ORDINAL CAUTION — do NOT number yellow cards by their order in the match: "
-        "say 'la primera amarilla del encuentro' ONLY for the very first booking; "
-        "for every later yellow do NOT call it 'la segunda/tercera/cuarta amarilla "
-        "del partido' — that wrongly suggests a double booking (two yellows = a "
-        "red). Just say the player 've la amarilla' / 'es amonestado' without a "
-        "running count. "
-        "Announce the minute naturally ('al minuto 7', 'hacia la media hora', 'ya en el "
-        "60') — never bare 'minuto 7'. Mix these forms so no two cards sound the same "
-        "and it never reads as a list.\n"
+        "their two minutes. If one of his goals was a penalty, say 'penalti' on THAT "
+        "goal and not the other. Say 'doblete', 'triplete' or 'hat-trick' ONLY when "
+        "'what it means' says so.\n"
+        f"{cards}"
         "- The 'notable moments' (VAR calls, a shot off the post, a missed penalty) "
         "are TERSE ENGLISH DATA LINES in the facts (e.g. 'VAR Decision: No Penalty "
-        "Canada', 'Card upgraded') — you must REPHRASE them as a HUMAN commentator "
-        "speaking a full, flowing Spanish sentence with connectors, NEVER read the "
-        "data line literally. WRONG (robotic): 'No penalty Canadá', 'VAR: tarjeta "
-        "elevada'. RIGHT (human): 'el VAR entra a revisar la jugada y, tras unos "
-        "segundos de tensión, la decisión es que NO hay penal para Canadá', 'el "
-        "árbitro va al monitor y termina elevando la tarjeta a roja'. ALWAYS say "
-        "'el VAR' WITH the article — NEVER a bare 'VAR revisa'. Use connectors "
-        "('tras la revisión', 'finalmente', 'después de mirarlo de nuevo') so it "
-        "sounds like live commentary, not a notification. Weave each note in at "
-        "its minute as part of the story; do not invent a moment that is not "
-        "listed. A PENALTY may come with how it came about — 'X is brought down in "
+        "Canada') — you must REPHRASE them as a HUMAN commentator "
+        "speaking a full, flowing Spanish sentence, NEVER read the "
+        "data line literally. WRONG (robotic): 'No penalty Canadá'. RIGHT (human): "
+        "'el VAR revisa la jugada y decide que no hay penalti para Canadá'. ALWAYS "
+        "say 'el VAR' WITH the article. Tell each note ONCE, at its minute; do not "
+        "invent a moment that is not listed. A PENALTY may come with how it came "
+        "about — 'X is brought down in "
         "the penalty area and wins the penalty' (X WON it), 'penalty conceded by Y' "
         "(Y COMMITTED the foul): "
         "tell the whole penalty ONCE, in one sentence, in the order it happened — "
@@ -935,31 +1101,22 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
         "say that minute once and tell them in the order given, each once.\n"
         f"{extra_rules}"
         "- NEVER read team names in parentheses. Say them naturally — e.g. "
-        "'gol del Girona, obra de Germán Martínez' or 'amarilla para Casemiro, del Real Madrid', "
+        "'gol del Girona, obra de Germán Martínez', "
         "never 'Germán Martínez (Girona)'.\n"
         "- NEVER attribute a NATIONALITY or demonym to a player ('el argentino X', "
         "'el brasileño Y', 'el francés Z'). You are NOT told any player's "
-        "nationality, and guessing it from a name is WRONG and offensive (many "
-        "players have dual nationality or play for a country other than their "
-        "birthplace — e.g. a Spanish-sounding name may be a Canada player). "
+        "nationality, and guessing it from a name is WRONG and offensive. "
         "Identify a player ONLY by the TEAM he plays for in THIS match, which is a "
-        "fact: say 'el jugador de Canadá', 'el delantero canadiense' meaning his "
-        "TEAM, or just his name — never a personal nationality you were not given.\n"
-        "- Write FLAWLESS, natural Spanish grammar. Watch gender/agreement on "
-        "football words: 'penalti'/'penalty'/'penal' are MASCULINE — say 'el "
-        "penalti', 'un penalti', 'el penal', 'un penal', 'convierte el penalti', "
-        "NEVER 'la penalty', NEVER 'una penal', NEVER 'la penal'. "
-        "Use 'del'/'al', never 'de el'/'a el'.\n"
-        "- Refer to the minute in MASCULINE: 'al minuto 51', 'al 51', 'en el 51', "
-        "'hacia el 30' are all fine. NEVER feminine — never 'a la 51', 'en la 51' "
-        "(the minute is masculine: 'el minuto').\n"
+        "fact, or just by his name.\n"
+        "- Write FLAWLESS, natural Spanish grammar. 'Penalti' is MASCULINE — 'el "
+        "penalti', 'un penalti', NEVER 'la penalti' — and it is 'penalti', the word "
+        "used in Spain, not 'penal'. "
+        "Use 'del'/'al', never 'de el'/'a el'. The minute is masculine too: 'en "
+        "el 51', never 'en la 51'.\n"
         f"{stadium_rule}"
-        "- End with an EPIC, goosebumps closing that crowns the result — STATE THE "
-        "FINAL SCORE and give your verdict on the match in a phrase fans remember "
-        "(then the call to action, for a single-match reel).\n"
         "- Keep it family-friendly and brand-safe: NO profanity, swear words or vulgar "
         "expressions (e.g. never 'de cojones', 'puto', 'hostia'). The passion comes from "
-        "energy, imagery and rhythm — not from coarse language.\n"
+        "what happened and from rhythm — not from coarse language.\n"
         "STRICT: use ONLY the provided facts — never invent scorers, minutes, scores or plays. "
         f"{length} Output ONLY the spoken script: no headings, markdown, hashtags or stage directions.\n"
         f"ABSOLUTE LANGUAGE RULE (overrides everything above): write the ENTIRE script in "
@@ -969,7 +1126,7 @@ def narrate(match: Match, *, language: str = "es", system_preamble: str = "",
 
     user = (
         "Write the spoken highlight narration for this finished match:\n\n"
-        f"{_facts_block(match, stats=style != 'full')}"
+        f"{_facts_block(match, stats=style != 'full', cards=not voice, voice=voice)}"
     )
 
     messages = [

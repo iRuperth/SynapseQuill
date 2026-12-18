@@ -20,6 +20,7 @@ and lights each shirt as its player is named.
 import re
 import unicodedata
 
+from . import speech_text
 from .formations import shapes_of
 from .lineups import _depth
 from .match_monitor import Lineup, Match, Player
@@ -125,10 +126,6 @@ def elevens_text(match: Match) -> str:
     return " ".join(text for _, pieces in spoken_elevens(match) for text, _ in pieces)
 
 
-# The end of a sentence, but not the full stop of an initial ("G. Nolla").
-_SENTENCE = re.compile(r"(?<=[.!?])(?<!\b\w\.)\s+")
-
-
 def with_elevens(narration: str, match: Match) -> str:
     """The script with the elevens read out right after its opening line, the
     one that presents the match; whatever the narrator says next follows them.
@@ -138,6 +135,5 @@ def with_elevens(narration: str, match: Match) -> str:
     if not passage:
         return narration
     text = narration.strip()
-    first = _SENTENCE.search(text)
-    at = first.end() if first else len(text)
+    at = speech_text.first_end(text)
     return f"{text[:at].rstrip()}\n\n{passage}\n\n{text[at:].lstrip()}".strip()

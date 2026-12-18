@@ -214,7 +214,7 @@ def generate(monkeypatch, tmp_path):
         monkeypatch.setattr(voice, "synthesize",
                             lambda cfg, text, **k: spoken.append(text) or (tmp_path / "a", []))
         monkeypatch.setattr(runner, "_audio_seconds",
-                            lambda _p: squeezed_secs if squeezed and squeezed in spoken[-1]
+                            lambda _p: squeezed_secs if squeezed and squeezed[:20] in spoken[-1]
                             else with_xi if "Este es el once" in spoken[-1] else without)
         return runner.run_match("x", _match()), spoken, len(drafts)
     return run
@@ -250,3 +250,22 @@ def test_the_passage_is_spanish_so_another_language_goes_without(generate):
     _, spoken, _ = generate(125.0, 106.0, language="en")
     assert spoken == [f"{HOOK} {BODY}"]
 
+
+
+def test_the_goodbye_is_the_reels_own_and_a_booking_is_told_once(generate):
+    """The narrator here tells the booking and says goodbye itself, as it did
+    before both were written from the data: neither is heard twice, and what is
+    stored is still what the model wrote."""
+    from pipeline.closing_speech import goodbye
+    result, spoken, _ = generate(125.0, 106.0)
+    assert spoken[0].count("Zubeldia") == 2                 # in his eleven, and booked
+    assert "síguenos" not in spoken[0] and spoken[0].endswith(goodbye(_match()))
+    assert result["narration"] == f"{HOOK} {BODY}"
+
+
+def test_a_booking_the_narrator_left_out_is_read_from_the_data(generate):
+    result, spoken, _ = generate(190.0, 171.0, squeezed="Al 20, gol de Mbappé. "
+                                 "Termina 1-0.", squeezed_secs=150.0)
+    last = spoken[-1]
+    assert last.index("gol de Mbappé") < last.index("Igor Zubeldia") < last.index("Termina 1-0")
+    assert "amarilla" in last[last.index("gol de Mbappé"):last.index("Termina 1-0")].lower()

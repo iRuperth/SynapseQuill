@@ -34,10 +34,14 @@ def test_a_shootout_is_spelt_out():
 
 
 def test_the_call_to_action_says_subscribe(monkeypatch):
-    """On YouTube the button says "Suscribirse"; "follow" is another platform's word."""
+    """On YouTube the button says "Suscribirse"; "follow" is another platform's word.
+    The goodbye is written from the data, and the narrator is asked for none."""
+    from pipeline.closing_speech import _INVITE
+    assert all("suscríbete" in said.lower() and "síguenos" not in said.lower()
+               for said in _INVITE)
     asked = {}
     monkeypatch.setattr(narrator, "call_llm",
                         lambda messages, **k: asked.setdefault("m", messages) and "ok")
     narrator.narrate(_match())
     system = asked["m"][0]["content"]
-    assert "suscríbete" in system and "síguenos" not in system
+    assert "NO call to action" in system and "síguenos" not in system

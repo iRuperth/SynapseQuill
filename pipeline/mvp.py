@@ -29,7 +29,7 @@ checked and stored is the narration it wrote.
 
 from dataclasses import dataclass
 
-from .change_speech import _SENTENCE
+from . import speech_text
 from .match_monitor import Match
 from .scene_timeline import _CTA_WORDS, _tok, minute_key
 from .scoreline import credited_side, side_of
@@ -157,8 +157,7 @@ def with_mvp(script: str, match: Match) -> str:
     said = mvp_sentence(match)
     if not said:
         return script
-    parts = _SENTENCE.split(script.strip())
-    sentences, gaps = parts[0::2], [*parts[1::2], ""]
+    sentences, gaps = speech_text.split(script.strip())
     at = len(sentences)
     while at > 1 and _closing(sentences[at - 1]):
         at -= 1
