@@ -23,6 +23,7 @@ def test_every_competition_of_both_clubs_is_a_leg_for_them_alone():
                             ("intermiamicup", "concacaf.leagues.cup", "Inter Miami"),
                             ("intermiamiconcacaf", "concacaf.champions", "Inter Miami")):
         assert legs[key]["espn_slug"] == slug and legs[key]["teams"] == [club]
+        assert legs[key]["since"] == "2026-12-16"
     saudi = Leg("alnassr", None, competitions.CRISTIANO)
     assert saudi.wants(Match(fixture_id=1, status="FT", home="Al Fayha", away="Al Nassr",
                              home_goals=1, away_goals=2))
@@ -78,3 +79,13 @@ def test_the_fact_check_accepts_the_star_in_his_clubs_description():
             + _summary_lead(_match()))
     issues = facts_check(_match(), text, ordered_score=False, summary=True)["issues"]
     assert not any("Cristiano" in i or "Ronaldo" in i for i in issues)
+
+
+def test_a_match_before_the_channel_followed_the_club_is_not_in_the_feed():
+    """Al Nassr's match of 12 December stays out; the one of the 16th is in."""
+    saudi = Leg("alnassr", None, competitions.CRISTIANO, since="2026-12-16")
+    old = Match(fixture_id=1, status="FT", home="Al Nassr", away="Al Shabab",
+                home_goals=2, away_goals=0, date="2026-12-12")
+    new = Match(fixture_id=2, status="FT", home="Al Fayha", away="Al Nassr",
+                home_goals=2, away_goals=4, date="2026-12-16")
+    assert not saudi.wants(old) and saudi.wants(new) and saudi.wants_own_video(new)

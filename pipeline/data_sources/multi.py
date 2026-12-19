@@ -130,7 +130,8 @@ class Leg:
                  teams: list[str] | str = "", *,
                  video_teams: list[str] | str = "",
                  per_match: bool = True,
-                 always_rounds: list[str] | tuple[str, ...] | None = None):
+                 always_rounds: list[str] | tuple[str, ...] | None = None,
+                 since: str = ""):
         self.key = key
         self.source = source
         # A bare string is accepted so a one-club leg reads naturally in the
@@ -140,9 +141,15 @@ class Leg:
         self.per_match = per_match
         self.always_rounds = tuple(DEFAULT_ALWAYS_ROUNDS if always_rounds is None
                                    else always_rounds)
+        # The day the channel started following this leg ("YYYY-MM-DD"): a match
+        # played before it is not in the feed, so the restart's week-long
+        # catch-up does not film matches from before the channel followed them.
+        self.since = since
 
     def wants(self, match: Match) -> bool:
         """True when this match belongs in the feed. No clubs -> everything."""
+        if self.since and match.date and match.date < self.since:
+            return False
         return True if not self.teams else _plays(match, self.teams)
 
     def wants_own_video(self, match: Match) -> bool:

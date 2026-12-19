@@ -127,7 +127,8 @@ def get_data_source(cfg):
                             spec.get("teams") or spec.get("team", ""),
                             video_teams=spec.get("video_teams", ""),
                             per_match=spec.get("per_match", True),
-                            always_rounds=spec.get("always_rounds")))
+                            always_rounds=spec.get("always_rounds"),
+                            since=spec.get("since", "")))
         return MultiSource(legs)
 
     cls = _source_class(name)

@@ -207,19 +207,21 @@ COMPETITIONS = {
              "espn_slug": "fifa.friendly", "teams": SELECCION},
             # Cristiano Ronaldo's club and Leo Messi's, in every competition they
             # play. `teams`, not `video_teams`: the rest of those leagues is not
-            # this channel's subject at all.
+            # this channel's subject at all. Followed from 16 December 2026, so
+            # the first catch-up films nothing older (the channel's owner chose
+            # each club's latest match to start with).
             {"key": "alnassr", "provider": "espn", "espn_slug": "ksa.1",
-             "teams": CRISTIANO},
+             "teams": CRISTIANO, "since": "2026-12-16"},
             {"key": "alnassrcopa", "provider": "espn", "espn_slug": "ksa.kings.cup",
-             "teams": CRISTIANO},
+             "teams": CRISTIANO, "since": "2026-12-16"},
             {"key": "alnassrasia", "provider": "espn", "espn_slug": "afc.champions",
-             "teams": CRISTIANO},
+             "teams": CRISTIANO, "since": "2026-12-16"},
             {"key": "intermiami", "provider": "espn", "espn_slug": "usa.1",
-             "teams": MESSI},
+             "teams": MESSI, "since": "2026-12-16"},
             {"key": "intermiamicup", "provider": "espn",
-             "espn_slug": "concacaf.leagues.cup", "teams": MESSI},
+             "espn_slug": "concacaf.leagues.cup", "teams": MESSI, "since": "2026-12-16"},
             {"key": "intermiamiconcacaf", "provider": "espn",
-             "espn_slug": "concacaf.champions", "teams": MESSI},
+             "espn_slug": "concacaf.champions", "teams": MESSI, "since": "2026-12-16"},
         ],
         "mode": "latest",
         "scorers": "full",
