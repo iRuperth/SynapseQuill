@@ -69,6 +69,32 @@ def test_no_table_for_a_team_it_does_not_list(monkeypatch):
     assert table_after(MATCH, "esp.1") == []
 
 
+def test_a_request_that_fails_once_is_asked_again(monkeypatch):
+    """Al Fayha 2-4 Al Nassr lost its table to one ESPN timeout."""
+    rows = [_row("Athletic Club", "93", 16), _row("Deportivo", "90", 16, 2)]
+    _patch(monkeypatch, rows, {"93": ["x"] * 15 + ["401882774"],
+                               "90": ["y"] * 15 + ["401882774"]})
+    calls = []
+
+    def flaky(slug, max_age=None):
+        calls.append(slug)
+        if len(calls) == 1:
+            raise TimeoutError("Read timed out")
+        return rows
+    monkeypatch.setattr(espn, "standings", flaky)
+    monkeypatch.setattr(espn, "_TABLE_RETRY_WAITS", (0, 0))
+    assert table_after(MATCH, "esp.1") == rows and len(calls) == 2
+
+
+def test_a_source_that_never_answers_leaves_the_table_out(monkeypatch, capsys):
+    _patch(monkeypatch, [], {})
+    monkeypatch.setattr(espn, "standings", lambda slug, max_age=None: (_ for _ in ()).throw(
+        TimeoutError("Read timed out")))
+    monkeypatch.setattr(espn, "_TABLE_RETRY_WAITS", (0, 0))
+    assert table_after(MATCH, "esp.1") == []
+    assert "league table left out" in capsys.readouterr().out
+
+
 def test_the_reel_renders_every_scene_without_the_network():
     """No crest URLs (a lower-tier feed): badges stand in, nothing is fetched."""
     from pipeline.match_scenes import ReelRenderer

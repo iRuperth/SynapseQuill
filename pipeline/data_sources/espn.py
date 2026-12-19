@@ -756,8 +756,9 @@ def table_after(match: Match, slug: str) -> list[dict]:
     """
     event_id = str(match.fixture_id).rsplit("-", 1)[-1]
     try:
-        rows = standings(slug, max_age=60)
-    except Exception:  # noqa: BLE001
+        rows = _patiently(standings, slug, max_age=60)
+    except Exception as e:  # noqa: BLE001
+        print(f"[video] league table left out: ESPN's standings did not answer ({e})")
         return []
     by_name = {r["team"]: r for r in rows}
     for team in (match.home, match.away):
@@ -765,13 +766,33 @@ def table_after(match: Match, slug: str) -> list[dict]:
         if row is None or not row.get("id"):
             return []
         try:
-            completed = _completed_fixtures(slug, row["id"])
-        except Exception:  # noqa: BLE001
+            completed = _patiently(_completed_fixtures, slug, row["id"])
+        except Exception as e:  # noqa: BLE001
+            print(f"[video] league table left out: ESPN's schedule of {team} did not "
+                  f"answer ({e})")
             return []
         if not completed or completed[-1] != event_id \
                 or len(completed) != row["played"]:
             return []
     return rows
+
+
+# How long to wait before asking ESPN again, each time a table check's request
+# fails. Al Fayha 2-4 Al Nassr went out without its table on a morning ESPN was
+# timing out: the check gave up on the first failure, silently, although the
+# table was right — asked again an hour later, every check passed.
+_TABLE_RETRY_WAITS = (3, 10)
+
+
+def _patiently(fetch, *args, **kwargs):
+    """fetch(*args), asked again after each of _TABLE_RETRY_WAITS while it fails."""
+    import time
+    for wait in _TABLE_RETRY_WAITS:
+        try:
+            return fetch(*args, **kwargs)
+        except Exception:  # noqa: BLE001
+            time.sleep(wait)
+    return fetch(*args, **kwargs)
 
 
 def _completed_fixtures(slug: str, team_id: str) -> list[str]:
